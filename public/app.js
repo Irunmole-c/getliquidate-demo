@@ -12,13 +12,22 @@ async function api(path,method='GET',body){
 let actions={};
 const btn=(label,fn)=>{const id=Object.keys(actions).length;actions[id]=fn;return `<button type="button" data-a="${id}">${label}</button>`};
 view.onclick=async e=>{const f=actions[e.target.dataset.a];if(!f)return;try{await f();say('Done');await render()}catch(x){say(x.message)}};
-const field=([n,label,type='text',opts])=>opts?`<select name="${n}">${opts.map(o=>`<option>${o}</option>`).join('')}</select>`:type==='area'?`<textarea name="${n}" placeholder="${label}" required></textarea>`:`<input name="${n}" type="${type}" ${type==='file'?'accept="image/*"':''} placeholder="${label}" required>`;
+const field=([n,label,type='text',opts])=>`<label>${label}`+(opts?`<select name="${n}">${opts.map(o=>`<option value="${o}">${o.replace('_',' ')}</option>`).join('')}</select>`:type==='area'?`<textarea name="${n}" minlength="20" placeholder="At least 20 characters" required></textarea>`:`<input name="${n}" type="${type}" ${type==='file'?'accept="image/*"':''} required>`)+'</label>';
+const cats=['Electronics','Home & Furniture','Appliances','Sports & Outdoors','Fashion','Vehicles & Parts','Other'];
+let category='';
 const form=(id,title,fields)=>`<form id="${id}"><h2>${title}</h2>${fields.map(field).join('')}<button>${title}</button></form>`;
 const on=(id,fn)=>{$('#'+id).onsubmit=async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)));say('Done');await render()}catch(x){say(x.message)}}};
 async function upload(file){
-  const img=await createImageBitmap(file),k=Math.min(1,1200/Math.max(img.width,img.height)),c=document.createElement('canvas');
-  c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-  const body=await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
+  let body;
+  try{
+    const img=await createImageBitmap(file),k=Math.min(1,1200/Math.max(img.width,img.height)),c=document.createElement('canvas');
+    c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    body=await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
+  }catch{
+    const b=new Uint8Array(await file.slice(0,2).arrayBuffer().catch(()=>new ArrayBuffer(0)));
+    if(b[0]!==255||b[1]!==216||file.size>3e6)throw Error('This photo cannot be read. Take a screenshot of it and upload the screenshot.');
+    body=file;
+  }
   const r=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':'image/jpeg',Authorization:'Bearer '+sessionStorage.token},body});
   const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Upload failed');return d.url;
 }
@@ -28,16 +37,18 @@ const ask=(q)=>{const v=prompt(q);if(!v)throw Error('Cancelled');return v};
 
 const pages={
  async browse(){
-  const {listings}=await api('/listings?q='+encodeURIComponent(search));
-  view.innerHTML='<h1>Items for sale</h1>'+btn(search?'Search: '+esc(search)+' (change)':'Search',()=>{search=prompt('Search for')||''})+'<div class="grid">'+(listings.map(l=>`<article><img src="${esc(l.images[0])}" alt=""><h3>${esc(l.title)}</h3><b>${naira(l.asking_price_kobo)}</b><p>${esc(l.description)}</p><small>${esc(l.city)}, ${esc(l.state)} · ${esc(l.condition)}</small>${btn('Make an offer',()=>api(`/listings/${l.id}/offers`,'POST',{amountKobo:kobo(ask('Your offer in naira'))}))}</article>`).join('')||'<p>No listings yet.</p>')+'</div>';
+  const {listings}=await api('/listings?q='+encodeURIComponent(search)+'&category='+encodeURIComponent(category));
+  view.innerHTML='<h1>Items for sale</h1><select id="cat"><option value="">All categories</option>'+cats.map(c=>`<option ${c===category?'selected':''}>${c}</option>`).join('')+'</select>'+btn(search?'Search: '+esc(search)+' (change)':'Search',()=>{search=prompt('Search for')||''})+'<div class="grid">'+(listings.map(l=>`<article><img src="${esc(l.images[0])}" alt=""><h3>${esc(l.title)}</h3><b>${naira(l.asking_price_kobo)}</b><p>${esc(l.description)}</p><small>${esc(l.city)}, ${esc(l.state)} · ${esc(l.condition)}</small>${btn('Make an offer',()=>api(`/listings/${l.id}/offers`,'POST',{amountKobo:kobo(ask('Your offer in naira'))}))}</article>`).join('')||'<p class="empty">No listings yet. Be the first to sell.</p>')+'</div>';
+  $('#cat').onchange=e=>{category=e.target.value;render()};
  },
  async sell(){
-  view.innerHTML=form('list','Submit item',[['title','Title'],['category','Category'],['description','Description (20+ characters)','area'],['condition','', '',['like_new','very_good','good','fair']],['price','Asking price (₦)','number'],['state','State'],['city','City'],['image','Photo','file']]);
+  if(!sessionStorage.token){location.hash='account';return}
+  view.innerHTML=form('list','Submit item',[['title','Title'],['category','Category','',cats],['description','Description (20+ characters)','area'],['condition','Condition','',['like_new','very_good','good','fair']],['price','Asking price (₦)','number'],['state','State'],['city','City'],['image','Photo','file']]);
   on('list',async({price,image,...d})=>api('/listings','POST',{...d,askingPriceKobo:kobo(price),images:[await upload(image)]}));
  },
  async account(){
   if(!sessionStorage.token){
-   view.innerHTML=form('login','Log in',[['email','Email','email'],['password','Password','password']])+form('reg','Register',[['fullName','Full name'],['email','Email','email'],['phone','Phone'],['password','Password (10+ characters)','password'],['role','','',['both','buyer','seller']],['state','State'],['city','City'],['address','Address']]);
+   view.innerHTML=form('login','Log in',[['email','Email','email'],['password','Password','password']])+form('reg','Register',[['fullName','Full name'],['email','Email','email'],['phone','Phone'],['password','Password (10+ characters)','password'],['role','I want to','',['both','buyer','seller']],['state','State'],['city','City'],['address','Address']]);
    on('login',async d=>{sessionStorage.token=(await api('/auth/login','POST',d)).token});
    return on('reg',d=>api('/auth/register','POST',d));
   }
@@ -61,5 +72,6 @@ const pages={
   +'<h2>Disputes</h2>'+d.disputes.map(x=>`<article>${esc(x.reason)}: ${esc(x.details)}${btn('For buyer (refund)',resolve(x,'resolved_buyer'))}${btn('For seller',resolve(x,'resolved_seller'))}</article>`).join('');
  }
 };
-async function render(){actions={};try{await(pages[location.hash.slice(1)]||pages.browse)()}catch(x){view.innerHTML='';say(x.message)}}
-onhashchange=()=>{say('');render()};render();
+async function render(){actions={};const home=(location.hash.slice(1)||'browse')==='browse';$('#home').hidden=$('#more').hidden=!home;try{await(pages[location.hash.slice(1)]||pages.browse)()}catch(x){view.innerHTML='';say(x.message)}}
+onhashchange=()=>{say('');scrollTo(0,0);render()};
+document.addEventListener('click',e=>{if(e.target.id==='explore'){e.preventDefault();view.scrollIntoView()}});render();
