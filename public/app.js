@@ -1,77 +1,27 @@
-const $=s=>document.querySelector(s), view=$('#view');
-const esc=v=>String(v??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
-const naira=k=>'₦'+(Number(k)/100).toLocaleString();
-const say=t=>$('#msg').textContent=t;
-async function api(path,method='GET',body){
-  const t=sessionStorage.token;
-  const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json',...(t&&{Authorization:'Bearer '+t})},body:body&&JSON.stringify(body)});
-  const d=await r.json().catch(()=>({}));
-  if(!r.ok)throw Error((d.error||'Request failed ('+r.status+')')+(d.details?': '+d.details.map(x=>x.path+' '+x.message).join(', '):''));
-  return d;
-}
-let actions={};
-const btn=(label,fn)=>{const id=Object.keys(actions).length;actions[id]=fn;return `<button type="button" data-a="${id}">${label}</button>`};
-view.onclick=async e=>{const f=actions[e.target.dataset.a];if(!f)return;try{await f();say('Done');await render()}catch(x){say(x.message)}};
-const field=([n,label,type='text',opts])=>`<label>${label}`+(opts?`<select name="${n}">${opts.map(o=>`<option value="${o}">${o.replace('_',' ')}</option>`).join('')}</select>`:type==='area'?`<textarea name="${n}" minlength="20" placeholder="At least 20 characters" required></textarea>`:`<input name="${n}" type="${type}" ${type==='file'?'accept="image/*"':''} required>`)+'</label>';
-const cats=['Electronics','Home & Furniture','Appliances','Sports & Outdoors','Fashion','Vehicles & Parts','Other'];
-let category='';
-const form=(id,title,fields)=>`<form id="${id}"><h2>${title}</h2>${fields.map(field).join('')}<button>${title}</button></form>`;
-const on=(id,fn)=>{$('#'+id).onsubmit=async e=>{e.preventDefault();try{await fn(Object.fromEntries(new FormData(e.target)));say('Done');await render()}catch(x){say(x.message)}}};
-async function upload(file){
-  let body;
-  try{
-    const img=await createImageBitmap(file),k=Math.min(1,1200/Math.max(img.width,img.height)),c=document.createElement('canvas');
-    c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
-    body=await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
-  }catch{
-    const b=new Uint8Array(await file.slice(0,2).arrayBuffer().catch(()=>new ArrayBuffer(0)));
-    if(b[0]!==255||b[1]!==216||file.size>3e6)throw Error('This photo cannot be read. Take a screenshot of it and upload the screenshot.');
-    body=file;
-  }
-  const r=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':'image/jpeg',Authorization:'Bearer '+sessionStorage.token},body});
-  const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Upload failed');return d.url;
-}
-let search='';
-const kobo=v=>Math.round(Number(v)*100);
-const ask=(q)=>{const v=prompt(q);if(!v)throw Error('Cancelled');return v};
+const API='';
+const menuButton=document.getElementById('mobileMenu'), mainNav=document.getElementById('mainNav');if(menuButton&&mainNav){menuButton.addEventListener('click',()=>{const open=mainNav.classList.toggle('open');menuButton.setAttribute('aria-expanded',String(open))});mainNav.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>mainNav.classList.remove('open')))}
+const money=k=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN',maximumFractionDigits:0}).format(Number(k||0)/100);
+const token=()=>localStorage.getItem('gl_token');
+const request=async(path,opts={})=>{const headers={'Content-Type':'application/json',...(opts.headers||{})};if(token())headers.Authorization='Bearer '+token();const r=await fetch(API+path,{...opts,headers});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Request failed');return d};
+const flash=(el,msg,bad=false)=>{el.textContent=msg;el.className='msg';if(bad){el.style.background='#fff0ee';el.style.color='#a13d2d'}};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function listingCard(x){const auction=['auction','hybrid'].includes(x.sale_mode);const current=Number(x.current_bid||0)||Number(x.asking_price_kobo||0);return `<article class="card product-card">${x.images?.[0]?`<img src="${esc(x.images[0])}" alt="${esc(x.title)}">`:`<div class="product-placeholder">📦</div>`}<div class="product-info"><span class="countdown" data-end="${esc(x.auction_end_at||new Date(Date.parse(x.created_at)+2592e6).toISOString())}"></span><span class="tag">${esc(x.category)}</span><h3>${esc(x.title)}</h3><div class="price">${money(auction?current:(x.buy_now_price_kobo||x.asking_price_kobo))}</div><p class="muted">${esc(x.city)}, ${esc(x.state)} · ${esc(x.condition?.replace('_',' ')||'Pre-owned')}</p>${auction?`<small class="auction-meta">${Number(x.bid_count||0)} bids · Ends ${x.auction_end_at?new Date(x.auction_end_at).toLocaleString(): 'soon'}</small><button class="btn" onclick="placeBid('${x.id}')">Place a bid</button>`:`<div class="product-actions">${['fixed','hybrid'].includes(x.sale_mode)?`<button class="btn" onclick="buyNow('${x.id}')">Buy now</button>`:''}${['offer','hybrid'].includes(x.sale_mode)?`<button class="btn alt" onclick="makeOffer('${x.id}')">Make offer</button>`:''}</div>`}</div></article>`}
+async function loadListings(target='items',q='',category=''){const el=document.getElementById(target);if(!el)return;try{const d=await request('/api/listings?q='+encodeURIComponent(q)+'&category='+encodeURIComponent(category));el.innerHTML=d.listings.length?d.listings.map(listingCard).join(''):'<div class="empty">No approved listings yet. Check back soon or be the first to list an item.</div>'}catch(e){el.innerHTML='<div class="empty">Could not load listings. Please refresh the page.</div>'}}
+window.acceptOffer=async(id)=>{if(!confirm('Accept this offer and create an order?'))return;try{await request('/api/offers/'+id+'/accept',{method:'POST'});alert('Offer accepted and order created.');loadDashboard()}catch(e){alert(e.message)}};
+window.buyNow=async(id)=>{if(!token()){location.href='account.html?mode=login';return}if(!confirm('Create an order for this item?'))return;try{const d=await request(`/api/listings/${id}/buy-now`,{method:'POST'});alert(d.message);location.href='dashboard.html'}catch(e){alert(e.message)}};
+window.placeBid=async(id)=>{if(!token()){location.href='account.html?mode=login';return}const amount=prompt('Enter your bid in naira');if(!amount)return;const n=Number(amount);if(!Number.isFinite(n)||n<=0)return alert('Enter a valid bid.');try{const d=await request(`/api/listings/${id}/bids`,{method:'POST',body:JSON.stringify({amountKobo:Math.round(n*100)})});alert(d.message)}catch(e){alert(e.message)}};
+window.makeOffer=async(id)=>{if(!token()){location.href='account.html?mode=login';return}const amount=prompt('Enter your offer amount in naira');if(!amount)return;const n=Number(amount);if(!Number.isFinite(n)||n<=0)return alert('Enter a valid amount.');try{await request(`/api/listings/${id}/offers`,{method:'POST',body:JSON.stringify({amountKobo:Math.round(n*100)})});alert('Your offer has been submitted.')}catch(e){alert(e.message)}};
+const home=document.getElementById('featuredItems');if(home)loadListings('featuredItems');
+if(document.getElementById('browseItems')){loadListings('browseItems');document.getElementById('itemSearch').addEventListener('input',()=>loadListings('browseItems',document.getElementById('itemSearch').value,document.getElementById('categoryFilter').value));document.getElementById('categoryFilter').addEventListener('change',()=>loadListings('browseItems',document.getElementById('itemSearch').value,document.getElementById('categoryFilter').value));}
+const regForm=document.getElementById('registerForm');if(regForm)regForm.addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(regForm),msg=document.getElementById('formMsg');try{const d=await request('/api/auth/register',{method:'POST',body:JSON.stringify({fullName:f.get('fullName'),email:f.get('email'),phone:f.get('phone'),password:f.get('password'),role:f.get('role'),state:f.get('state'),city:f.get('city'),address:f.get('address'),accountKind:f.get('accountKind')||'individual',businessName:f.get('businessName')||undefined})});flash(msg,d.message);regForm.reset()}catch(err){flash(msg,err.message,true)}});
+const signIn=document.getElementById('loginForm');if(signIn)signIn.addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(signIn),msg=document.getElementById('loginMsg');try{const d=await request('/api/auth/login',{method:'POST',body:JSON.stringify({email:f.get('email'),password:f.get('password')})});localStorage.setItem('gl_token',d.token);localStorage.setItem('gl_user',JSON.stringify(d.user));location.href='dashboard.html'}catch(err){flash(msg,err.message,true)}});
+const listingForm=document.getElementById('listingForm');if(listingForm)listingForm.addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(listingForm),msg=document.getElementById('listingMsg');try{let images=[];const photo=f.get('imageFile');if(photo&&photo.size){if(photo.size>4*1024*1024)throw Error('Product photo must be 4MB or smaller.');const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Could not read the selected image.'));reader.readAsDataURL(photo)});const uploaded=await request('/api/uploads/images',{method:'POST',body:JSON.stringify({dataUrl,fileName:photo.name})});images.push(location.origin+uploaded.url)}const d=await request('/api/listings',{method:'POST',body:JSON.stringify({title:f.get('title'),category:f.get('category'),description:f.get('description'),condition:f.get('condition'),askingPriceKobo:Math.round(Number(f.get('price'))*100),minimumPriceKobo:f.get('minimum')?Math.round(Number(f.get('minimum'))*100):undefined,state:f.get('state'),city:f.get('city'),images,saleMode:f.get('saleMode')||'offer',auctionEndAt:f.get('auctionEndAt')?new Date(f.get('auctionEndAt')).toISOString():undefined,buyNowPriceKobo:f.get('buyNow')?Math.round(Number(f.get('buyNow'))*100):undefined})});flash(msg,d.message);listingForm.reset();loadDashboard()}catch(err){flash(msg,err.message,true)}});
+window.payOrder=async id=>{try{const d=await request('/api/orders/'+id+'/pay',{method:'POST'});if(d.authorizationUrl)location.href=d.authorizationUrl;else alert(d.message||'Payment initialised.')}catch(e){alert(e.message)}};
+window.dispatchOrder=async id=>{const courierName=prompt('Courier / delivery company name');if(!courierName)return;const trackingNumber=prompt('Tracking number / delivery reference');if(!trackingNumber)return;try{await request('/api/orders/'+id+'/dispatch',{method:'POST',body:JSON.stringify({courierName,trackingNumber})});alert('Dispatch details saved.');loadDashboard()}catch(e){alert(e.message)}};
+window.confirmOrder=async id=>{if(!confirm('Confirm that you have received the item?'))return;try{const d=await request('/api/orders/'+id+'/confirm-delivery',{method:'POST'});alert(d.message);loadDashboard()}catch(e){alert(e.message)}};
+window.disputeOrder=async id=>{const reason=prompt('Reason for dispute');if(!reason)return;const details=prompt('Describe the issue (at least 20 characters)');if(!details)return;try{await request('/api/orders/'+id+'/disputes',{method:'POST',body:JSON.stringify({reason,details})});alert('Dispute recorded.');loadDashboard()}catch(e){alert(e.message)}};
+async function loadDashboard(){const el=document.getElementById('dashboardData');if(!el)return;if(!token()){location.href='account.html?mode=login';return}try{const [me,orders,listings,offers]=await Promise.all([request('/api/me'),request('/api/me/orders'),request('/api/me/listings'),request('/api/me/offers')]);document.getElementById('welcome').textContent='Welcome, '+me.user.full_name;document.getElementById('accountStatus').textContent='Account status: '+me.user.status+(me.user.status==='pending'?' — administrator verification is required before trading.':'')+(['seller','both'].includes(me.user.role)?(me.user.direct_payout_enabled?' · Direct split settlement enabled':' · Seller payout setup pending administrator verification'):'');if(me.user.role==='admin'&&!document.getElementById('adminLink'))document.getElementById('accountStatus').insertAdjacentHTML('afterend','<p><a class="btn" id="adminLink" href="admin.html">Open administrator console</a></p>');el.innerHTML=`<div class="grid"><div class="card"><b>My listings</b><h2>${listings.listings.length}</h2></div><div class="card"><b>Offers received / made</b><h2>${offers.offers.length}</h2></div><div class="card"><b>Orders</b><h2>${orders.orders.length}</h2></div></div><h3 style="margin-top:28px">My listings</h3>${listings.listings.length?listings.listings.map(x=>`<p class="card">${esc(x.title)} — ${money(x.asking_price_kobo)} <span class="status">${esc(x.status)}</span></p>`).join(''):'<p class="muted">You have not listed an item yet.</p>'}<h3 style="margin-top:28px">My offers</h3>${offers.offers.length?offers.offers.map(x=>`<p class="card">${esc(x.title)} — ${money(x.amount_kobo)} <span class="status">${esc(x.status)}</span> ${x.seller_id===me.user.id&&x.status==='pending'?`<button class="btn" onclick="acceptOffer('${x.id}')">Accept offer</button>`:''}</p>`).join(''):'<p class="muted">No offers yet.</p>'}<h3 style="margin-top:28px">My orders</h3>${orders.orders.length?orders.orders.map(x=>`<div class="card order-card"><b>Order ${esc(x.id.slice(0,8))}</b> — ${money(x.item_amount_kobo)} <span class="status">${esc(x.status)}</span><p class="muted">${x.payment_mode==='escrow'?'Protected escrow required':'Direct platform split payment'} · Marketplace commission ${money(x.commission_kobo)}</p>${x.buyer_phone?`<p><b>Deliver to:</b> ${esc(x.buyer_name)}, ${esc(x.buyer_phone)}, ${esc(x.buyer_address)}</p>`:''}<div class="order-actions">${x.status==='awaiting_payment'&&x.buyer_id===me.user.id?`<button class="btn" onclick="payOrder('${x.id}')">Continue to payment</button>`:''}${['payment_secured','direct_paid'].includes(x.status)&&x.seller_id===me.user.id?`<button class="btn" onclick="dispatchOrder('${x.id}')">Mark dispatched</button>`:''}${x.status==='dispatched'&&x.buyer_id===me.user.id?`<button class="btn" onclick="confirmOrder('${x.id}')">Confirm delivery</button>`:''}${['payment_secured','direct_paid','dispatched','release_pending','delivered'].includes(x.status)?`<button class="btn alt" onclick="disputeOrder('${x.id}')">Open dispute</button>`:''}</div></div>`).join(''):'<p class="muted">No orders yet.</p>'}`;}catch(e){flash(el,e.message,true)}}
+loadDashboard();
+const logout=document.getElementById('logout');if(logout)logout.onclick=()=>{localStorage.removeItem('gl_token');localStorage.removeItem('gl_user');location.href='index.html'};
 
-const pages={
- async browse(){
-  const {listings}=await api('/listings?q='+encodeURIComponent(search)+'&category='+encodeURIComponent(category));
-  view.innerHTML='<h1>Items for sale</h1><select id="cat"><option value="">All categories</option>'+cats.map(c=>`<option ${c===category?'selected':''}>${c}</option>`).join('')+'</select>'+btn(search?'Search: '+esc(search)+' (change)':'Search',()=>{search=prompt('Search for')||''})+'<div class="grid">'+(listings.map(l=>`<article><img src="${esc(l.images[0])}" alt=""><h3>${esc(l.title)}</h3><b>${naira(l.asking_price_kobo)}</b><p>${esc(l.description)}</p><small>${esc(l.city)}, ${esc(l.state)} · ${esc(l.condition)}</small>${btn('Make an offer',()=>api(`/listings/${l.id}/offers`,'POST',{amountKobo:kobo(ask('Your offer in naira'))}))}</article>`).join('')||'<p class="empty">No listings yet. Be the first to sell.</p>')+'</div>';
-  $('#cat').onchange=e=>{category=e.target.value;render()};
- },
- async sell(){
-  if(!sessionStorage.token){location.hash='account';return}
-  view.innerHTML=form('list','Submit item',[['title','Title'],['category','Category','',cats],['description','Description (20+ characters)','area'],['condition','Condition','',['like_new','very_good','good','fair']],['price','Asking price (₦)','number'],['state','State'],['city','City'],['image','Photo','file']]);
-  on('list',async({price,image,...d})=>api('/listings','POST',{...d,askingPriceKobo:kobo(price),images:[await upload(image)]}));
- },
- async account(){
-  if(!sessionStorage.token){
-   view.innerHTML=form('login','Log in',[['email','Email','email'],['password','Password','password']])+form('reg','Register',[['fullName','Full name'],['email','Email','email'],['phone','Phone'],['password','Password (10+ characters)','password'],['role','I want to','',['both','buyer','seller']],['state','State'],['city','City'],['address','Address']]);
-   on('login',async d=>{sessionStorage.token=(await api('/auth/login','POST',d)).token});
-   return on('reg',d=>api('/auth/register','POST',d));
-  }
-  const [{user},{rows:offers},{orders},{rows:mine}]=await Promise.all(['/me','/me/offers','/me/orders','/me/listings'].map(p=>api(p)));
-  const order=o=>{const seller=o.seller_id===user.id,act=(p,b)=>()=>api(`/orders/${o.id}/${p}`,'POST',b?.());
-   return `<article>Order ${esc(o.id.slice(0,8))}: ${naira(o.total_amount_kobo)} · <b>${esc(o.status)}</b>`
-   +(!seller&&o.status==='awaiting_payment'?btn('Pay',async()=>{location=(await api(`/orders/${o.id}/pay`,'POST')).authorizationUrl}):'')
-   +(o.status==='awaiting_payment'?btn('Cancel order',act('cancel')):'')
-   +(seller&&o.status==='payment_secured'?btn('Mark dispatched',act('dispatch',()=>({courierName:ask('Courier'),trackingNumber:ask('Tracking number')}))):'')
-   +(!seller&&o.status==='dispatched'?btn('Confirm delivery',act('confirm-delivery')):'')
-   +(['payment_secured','dispatched','release_pending'].includes(o.status)?btn('Open dispute',act('disputes',()=>({reason:ask('Reason'),details:ask('Details (20+ characters)')}))):'')+'</article>'};
-  view.innerHTML=`<h1>${esc(user.full_name)}</h1><p>Status: ${esc(user.status)}</p>${btn('Log out',()=>sessionStorage.clear())}${btn('Set payout bank details',()=>api('/me/bank','PUT',{bank:ask('Bank, account number, account name')}))}<h2>Offers</h2>`
-   +offers.map(o=>`<article>${o.received?'Received':'Sent'}: ${esc(o.title)}, ${naira(o.amount_kobo)} (${esc(o.status)})${o.received&&o.status==='pending'?btn('Accept',()=>api(`/offers/${o.id}/accept`,'POST')):''}</article>`).join('')
-   +'<h2>Orders</h2>'+orders.map(order).join('')+'<h2>My items</h2>'+mine.map(l=>`<article>${esc(l.title)} (${esc(l.status)})</article>`).join('');
- },
- async admin(){
-  const [u,l,d,p]=await Promise.all(['users','listings','disputes','payouts'].map(p=>api('/admin/'+p)));
-  const resolve=(x,decision)=>()=>api('/admin/disputes/'+x.id,'PATCH',{decision,resolution:ask('Resolution note')});
-  view.innerHTML='<h2>Money to send (do it manually, then mark)</h2>'+p.rows.map(x=>{const refund=x.status==='refund_due';return `<article>${refund?'Refund buyer '+esc(x.buyer)+': '+naira(x.total_amount_kobo):'Pay '+esc(x.seller)+': '+naira(x.total_amount_kobo-x.commission_kobo)+'<br>'+esc(x.bank||'No bank details yet')}<br><small>${esc(x.payment_reference)}</small>${btn('Mark as sent',()=>{if(!confirm('Money already sent?'))throw Error('Cancelled');return api(`/admin/orders/${x.id}/settle`,'PATCH')})}</article>`}).join('')+'<h2>Users to verify</h2>'+u.rows.map(x=>`<article>${esc(x.full_name)} · ${esc(x.email)} · ${esc(x.phone)}${btn('Verify',()=>api(`/admin/users/${x.id}/verify`,'PATCH'))}</article>`).join('')
-  +'<h2>Listings to review</h2>'+l.rows.map(x=>`<article><img src="${esc(x.images[0])}" alt=""><h3>${esc(x.title)}</h3><p>${esc(x.description)}</p>${naira(x.asking_price_kobo)}${['active','rejected'].map(v=>btn(v==='active'?'Approve':'Reject',()=>api(`/admin/listings/${x.id}/moderate`,'PATCH',{decision:v}))).join('')}</article>`).join('')
-  +'<h2>Disputes</h2>'+d.disputes.map(x=>`<article>${esc(x.reason)}: ${esc(x.details)}${btn('For buyer (refund)',resolve(x,'resolved_buyer'))}${btn('For seller',resolve(x,'resolved_seller'))}</article>`).join('');
- }
-};
-async function render(){actions={};const home=(location.hash.slice(1)||'browse')==='browse';$('#home').hidden=$('#more').hidden=!home;try{await(pages[location.hash.slice(1)]||pages.browse)()}catch(x){view.innerHTML='';say(x.message)}}
-onhashchange=()=>{say('');scrollTo(0,0);render()};
-document.addEventListener('click',e=>{if(e.target.id==='explore'){e.preventDefault();view.scrollIntoView()}});render();
+setInterval(()=>document.querySelectorAll('.countdown').forEach(e=>{const t=Math.max(0,Date.parse(e.dataset.end)-Date.now())/1000|0;e.textContent=t?`${t/86400|0}d ${t%86400/3600|0}h ${t%3600/60|0}m ${t%60}s left`:'Ended';e.classList.toggle('urgent',t<86400)}),1000);

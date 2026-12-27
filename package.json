@@ -1,14 +1,14 @@
 {
-  "name": "getliquidate-api",
-  "version": "1.0.0",
+  "name": "getliquidate-marketplace",
+  "version": "1.4.4",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js"
-  },
-  "engines": {
-    "node": ">=20"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

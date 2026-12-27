@@ -1,0 +1,12 @@
+// Homepage interactions: mobile navigation and rotating editorial collage.
+const heroSlides=[
+ {main:['https://images.unsplash.com/photo-1496181133206-80ce9b88a853?auto=format&fit=crop&w=1100&q=85','Electronics'],one:['https://images.unsplash.com/photo-1555041469-a586c61ea9bc?auto=format&fit=crop&w=650&q=85','Furniture'],two:['https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=650&q=85','Fashion']},
+ {main:['https://images.unsplash.com/photo-1492144534655-ae79c964c9d7?auto=format&fit=crop&w=1100&q=85','Vehicles'],one:['https://images.unsplash.com/photo-1581092921461-eab62e97a780?auto=format&fit=crop&w=650&q=85','Equipment'],two:['https://images.unsplash.com/photo-1498049794561-7780e7231661?auto=format&fit=crop&w=650&q=85','Electronics']},
+ {main:['https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=1100&q=85','Business assets'],one:['https://images.unsplash.com/photo-1567538096630-e0c55bd6374c?auto=format&fit=crop&w=650&q=85','Home goods'],two:['https://images.unsplash.com/photo-1483985988355-763728e1935b?auto=format&fit=crop&w=650&q=85','Lifestyle']}
+];
+const mainPhoto=document.querySelector('.photo-main img'),onePhoto=document.querySelector('.photo-one img'),twoPhoto=document.querySelector('.photo-two img');
+const mainLabel=document.querySelector('.photo-main .photo-label'),oneLabel=document.querySelector('.photo-one span'),twoLabel=document.querySelector('.photo-two span');
+const dots=[...document.querySelectorAll('.hero-dots button')];let slideIndex=0,slideTimer;
+function showSlide(index){if(!mainPhoto)return;slideIndex=(index+heroSlides.length)%heroSlides.length;const slide=heroSlides[slideIndex];[[mainPhoto,slide.main],[onePhoto,slide.one],[twoPhoto,slide.two]].forEach(([img,data])=>{img.style.opacity='.35';const next=new Image();next.onload=()=>{img.src=data[0];img.style.opacity='1'};next.src=data[0]});mainLabel.textContent=slide.main[1].toUpperCase();oneLabel.textContent=slide.one[1].toUpperCase();twoLabel.textContent=slide.two[1].toUpperCase();dots.forEach((d,i)=>d.classList.toggle('active',i===slideIndex))}
+function restartTimer(){clearInterval(slideTimer);slideTimer=setInterval(()=>showSlide(slideIndex+1),5200)}
+dots.forEach((d,i)=>d.addEventListener('click',()=>{showSlide(i);restartTimer()}));document.getElementById('heroPrev')?.addEventListener('click',()=>{showSlide(slideIndex-1);restartTimer()});document.getElementById('heroNext')?.addEventListener('click',()=>{showSlide(slideIndex+1);restartTimer()});if(mainPhoto)restartTimer();
