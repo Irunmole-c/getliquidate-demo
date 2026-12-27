@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           unzip -o GetLiquidate_v2.zip -d /tmp/x
-          cp -a /tmp/x/GetLiquidate_Operational_System/. .
+          cp -a /tmp/x/GetLiquidate_Render_OneClick/. .
           rm GetLiquidate_v2.zip
           git config user.name github-actions
           git config user.email github-actions@github.com
