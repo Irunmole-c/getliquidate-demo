@@ -99,14 +99,30 @@ async function sendSMS(to, message) {
 }
 const noContact=t=>{if(/(?:\+?234|\b0)[\s.-]*[789](?:[\s.-]*\d){9}|\S+@\S+\.\S+/.test(t||''))throw Object.assign(Error('Remove phone numbers and email addresses. Contacts are shared after payment.'),{status:400});};
 
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.5.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+// Once SMS is set up, trading needs a verified phone as well as a verified email.
+const smsOn=()=>Boolean(process.env.TERMII_API_KEY&&process.env.TERMII_SENDER_ID);
+app.use(['/api/listings','/api/offers','/api/orders','/api/auctions'],(req,res,next)=>{
+  if(req.method==='GET'||!smsOn())return next();
+  auth(req,res,run(async()=>{
+    if(req.user.role!=='admin'&&!(await pool.query('SELECT phone_verified FROM users WHERE id=$1',[req.user.sub])).rows[0]?.phone_verified)return res.status(403).json({error:'Please verify your phone number first (profile icon, then Verify phone).'});
+    next();
+  }));
+});
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.5.1', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
+  if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
   const {SMTP_HOST,SMTP_PORT,SMTP_SECURE,SMTP_USER,SMTP_PASS,SMTP_FROM}=process.env;
-  if(!SMTP_HOST||!SMTP_USER||!SMTP_PASS||!SMTP_FROM) throw Object.assign(Error('Email service is not configured. Add SMTP settings before registering.'),{status:503});
+  if(!SMTP_HOST||!SMTP_USER||!SMTP_PASS||!SMTP_FROM) throw Object.assign(Error('Email service is not configured. Add BREVO_API_KEY or SMTP settings, plus SMTP_FROM.'),{status:503});
   return nodemailer.createTransport({host:SMTP_HOST,port:Number(SMTP_PORT||587),secure:String(SMTP_SECURE||'false')==='true',auth:{user:SMTP_USER,pass:SMTP_PASS}});
 }
-async function sendAccountMail(to,subject,html,text){ await mailer().sendMail({from:process.env.SMTP_FROM,to,subject,html,text}); }
+async function sendAccountMail(to,subject,html,text){
+  if(process.env.BREVO_API_KEY){
+    const r=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'api-key':process.env.BREVO_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({sender:{name:'GetLiquidate',email:process.env.SMTP_FROM},to:[{email:to}],subject,htmlContent:html,textContent:text})});
+    if(!r.ok){console.error('Brevo error',r.status,await r.text());throw Object.assign(Error('We could not send the email. Please try again shortly.'),{status:502});}
+    return;
+  }
+  await mailer().sendMail({from:process.env.SMTP_FROM,to,subject,html,text}); }
 function emailLink(pathname,token){const base=(process.env.APP_URL||'').replace(/\/$/,'');if(!base)throw Object.assign(Error('APP_URL is not configured.'),{status:503});return `${base}/account.html?${pathname}=${encodeURIComponent(token)}`;}
 async function createEmailToken(userId,type){
   const raw=crypto.randomBytes(32).toString('hex');
@@ -119,6 +135,7 @@ app.post('/api/auth/register', run(async (req, res) => {
   if (d.email.toLowerCase() === (process.env.ADMIN_EMAIL||'').toLowerCase()) return res.status(403).json({ error: 'This email cannot be registered.' });
   // Fail before creating an account if outbound email is not configured.
   mailer(); if(!process.env.APP_URL) return res.status(503).json({error:'APP_URL is not configured.'});
+  d.phone=d.phone.replace(/\D/g,'').replace(/^234/,'0');
   const r = await pool.query("INSERT INTO users(full_name,email,phone,password_hash,role,state,city,address,status,account_kind,business_name,email_verified) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,false) RETURNING id,full_name,email,phone,role,status,account_kind,business_name", [d.fullName, d.email.toLowerCase(), d.phone, await hash(d.password), d.role, d.state, d.city, d.address, d.accountKind, d.businessName || null]);
   const raw=await createEmailToken(r.rows[0].id,'verify'); const link=emailLink('verify',raw);
   await sendAccountMail(d.email,'Confirm your GetLiquidate email',`<div style="font-family:Arial;max-width:560px;margin:auto"><h2>Welcome to GetLiquidate, ${d.fullName.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}!</h2><p>Please confirm your email address to activate email verification on your account.</p><p><a href="${link}" style="display:inline-block;background:#064532;color:#fff;padding:14px 22px;border-radius:8px;text-decoration:none">Verify email address</a></p><p>This link expires in 24 hours. If you did not create this account, ignore this email.</p></div>`,`Confirm your GetLiquidate email: ${link}\nThis link expires in 24 hours.`);
@@ -152,7 +169,7 @@ app.post('/api/auth/google',run(async(req,res)=>{
   if(u.status==='suspended'||u.role==='admin')return res.status(403).json({error:'Use your password to sign in.'});
   // An unverified account may have been made by someone else: drop its password.
   if(!u.email_verified)await pool.query('UPDATE users SET email_verified=true,password_hash=$1 WHERE id=$2',[await hash(crypto.randomBytes(32).toString('hex')),u.id]);
-  res.json({token:token(u),user:{id:u.id,name:u.full_name,email:u.email,role:u.role,status:u.status}});
+  res.json({needsPhone:smsOn()&&!u.phone_verified,token:token(u),user:{id:u.id,name:u.full_name,email:u.email,role:u.role,status:u.status}});
 }));
 const codeHash=(id,c)=>crypto.createHmac('sha256',process.env.JWT_SECRET).update(id+c).digest('hex');
 app.post('/api/phone/send',auth,run(async(req,res)=>{
@@ -175,12 +192,14 @@ app.post('/api/phone/confirm',auth,run(async(req,res)=>{
   res.json({message:'Phone number verified.'});
 }));
 app.post('/api/auth/login', run(async (req, res) => {
-  const d = z.object({ email: z.string().email(), password: z.string() }).parse(req.body);
-  const r = await pool.query('SELECT * FROM users WHERE email=$1', [d.email.toLowerCase()]); const u = r.rows[0];
-  if (!u || !(await compare(d.password, u.password_hash))) return res.status(401).json({ error: 'Invalid email or password.' });
+  const d = z.object({ email: z.string().min(5), password: z.string() }).parse(req.body);
+  const id=d.email.trim(), digits=id.replace(/\D/g,'');
+  const r = id.includes('@') ? await pool.query('SELECT * FROM users WHERE email=$1', [id.toLowerCase()]) : await pool.query("SELECT * FROM users WHERE length($1)>=10 AND right(regexp_replace(phone,'[^0-9]','','g'),10)=right($1,10) AND role<>'admin'", [digits]);
+  const u = r.rows.length===1 ? r.rows[0] : null;
+  if (!u || !(await compare(d.password, u.password_hash))) return res.status(401).json({ error: 'Invalid email, phone number or password.' });
   if (u.status === 'suspended') return res.status(403).json({ error: 'This account is suspended.' });
   if(u.role!=='admin'&&!u.email_verified)return res.status(403).json({error:'Please verify your email before signing in.',code:'EMAIL_NOT_VERIFIED'});
-  res.json({ token: token(u), user: { id: u.id, name: u.full_name, email: u.email, role: u.role, status: u.status } });
+  res.json({ needsPhone:smsOn()&&!u.phone_verified&&u.role!=='admin', token: token(u), user: { id: u.id, name: u.full_name, email: u.email, role: u.role, status: u.status } });
 }));
 app.get('/api/me', auth, run(async (req, res) => { const r = await pool.query('SELECT id,full_name,email,phone,role,status,state,city,account_kind,business_name,(paystack_subaccount_code IS NOT NULL) AS direct_payout_enabled FROM users WHERE id=$1', [req.user.sub]); res.json({ user: r.rows[0] }); }));
 // Image uploads are stored in PostgreSQL, so they survive Render restarts/deploys.
