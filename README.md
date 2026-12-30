@@ -4,7 +4,7 @@ A Nigerian asset liquidation and marketplace MVP for individuals, traders and or
 
 ## Deploy to Render
 
-1. Create or open the private GitHub repository `getliquidate-demo`. For an existing deployment, replace the repository contents with this v1.4.4 package; keep the existing Render PostgreSQL database and do not delete it.
+1. Create or open the private GitHub repository `getliquidate-demo`. For an existing deployment, replace the repository contents with this v1.4.6 package; keep the existing Render PostgreSQL database and do not delete it.
 2. Upload the **contents** of this folder to the repository root. `render.yaml`, `package.json`, `src/`, `sql/` and `public/` must be at the root.
 3. In Render, choose **New → Blueprint**, connect the repository and apply the `render.yaml` blueprint.
 4. Set both `ADMIN_EMAIL` and `ADMIN_PASSWORD` in Render. Use a valid email and a strong password of at least 12 characters. The server creates the administrator account automatically at startup; do not register this email through the public registration form.
@@ -12,7 +12,7 @@ A Nigerian asset liquidation and marketplace MVP for individuals, traders and or
 6. Open `account.html?mode=login` and sign in using `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 7. From the administrator console, verify test buyer/seller accounts and approve test listings.
 
-The database schema and additive marketplace migrations are applied automatically on service startup. v1.4.4 adds the `listing_images` table without dropping existing marketplace data.
+The database schema and additive marketplace migrations are applied automatically on service startup. v1.4.5 added the `listing_images` table without dropping existing marketplace data.
 
 ## Included in this build
 
@@ -111,7 +111,7 @@ Do not describe the escrow route as active, and do not accept customer funds for
 - Before launch, add seller terms covering platform commission, chargebacks, returns, delivery, off-platform circumvention and account suspension; have Nigerian counsel review the terms.
 
 
-## Version 1.4.4 upgrade notes
+## Version 1.4.5 upgrade notes
 
 - Fixed administrator onboarding: configure both `ADMIN_EMAIL` and `ADMIN_PASSWORD`; the admin account is created at startup. Public registration correctly rejects the reserved admin email. Existing administrator passwords are not silently overwritten on every restart.
 - Added PostgreSQL-backed product image uploads so images persist across Render deploys. Seller uploads accept JPG, PNG and WebP, up to 4MB each, with a daily account limit.
@@ -120,3 +120,36 @@ Do not describe the escrow route as active, and do not accept customer funds for
 - Added a missing-secret guard to the Paystack webhook.
 
 Important: Termii integration is SMS notification only, not OTP verification. Escrow remains deliberately disabled until a contracted authorised provider is integrated. This upgrade has passed JavaScript syntax checks; it has not been connected to a live PostgreSQL database, Paystack or Termii account in this environment.
+
+
+## Registration form update (v1.4.5)
+- Registration role is limited to Buyer or Seller; the combined role option has been removed.
+- Registration fields are reordered and simplified to the requested sequence.
+- State and City/LGA are dropdowns; choosing a state loads the corresponding LGA choices.
+- Email must be entered twice and match before the registration request is sent.
+- Account type remains Individual or Business / organisation; the business name field appears only for business accounts.
+
+## Email verification and password recovery (v1.4.6)
+
+New registrations require email ownership verification before sign-in. The account page also provides a secure password-reset flow. Both flows send one-time, expiring links by SMTP; only hashed tokens are stored in PostgreSQL.
+
+Configure these environment variables in Render before testing registration or password recovery:
+
+- `APP_URL`: the exact public Render URL for this service, e.g. `https://your-service.onrender.com` (no trailing slash).
+- `SMTP_HOST`: your email provider's SMTP host (Gmail: `smtp.gmail.com`).
+- `SMTP_PORT`: normally `587` for STARTTLS or `465` for SSL.
+- `SMTP_SECURE`: `false` for port 587; `true` for port 465.
+- `SMTP_USER`: the SMTP mailbox username.
+- `SMTP_PASS`: SMTP password or provider-generated app password (for Gmail, use a Google App Password, not your normal Google password).
+- `SMTP_FROM`: sender name and mailbox, e.g. `GetLiquidate <your-mailbox@gmail.com>`.
+
+Termii is SMS-only in this project and does not send the email verification or password-reset messages. Do not put SMTP credentials in frontend files or commit them to GitHub. After setting the variables, redeploy and test with an email address you can access.
+
+
+## Version 1.4.6 upgrade notes
+
+- Adds real email ownership verification with a 24-hour one-time confirmation link. New users cannot sign in until the email address is verified.
+- Adds a Forgot password flow with a one-hour, one-time reset link and secure password hashing.
+- Adds SMTP environment configuration; registration and password recovery require valid outbound email settings.
+- Existing user accounts are preserved as email-verified during the additive migration. New registrations are created as unverified.
+- No existing PostgreSQL tables or marketplace records are dropped.
