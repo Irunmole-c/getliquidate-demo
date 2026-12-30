@@ -4,6 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import crypto from 'node:crypto';
+import nodemailer from 'nodemailer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +41,20 @@ async function recordPaystackSuccess(reference, providerData) {
     if (!order) { await client.query('COMMIT'); return false; }
     if (order.payment_mode !== 'direct_split') throw Object.assign(Error('This order is not a direct split-payment order.'), { status: 409 });
     if (order.status !== 'awaiting_payment' && order.provider_reference === String(providerData.id)) { await client.query('COMMIT'); return true; }
+    const paid = providerData.reference === reference && Number(providerData.amount) === Number(order.item_amount_kobo) && providerData.currency === 'NGN';
+    if (order.status === 'cancelled' && paid) {
+      const reclaimed = await client.query("UPDATE listings SET status='sold' WHERE id=$1 AND status='active'", [order.listing_id]);
+      if (reclaimed.rowCount) order.status = 'awaiting_payment'; // item still free: honour the payment
+      else {
+        // Item has gone to someone else: keep a record so the buyer can be refunded.
+        await client.query("UPDATE orders SET status='disputed',provider_reference=$1,updated_at=now() WHERE id=$2", [String(providerData.id), order.id]);
+        await client.query("INSERT INTO disputes(order_id,opened_by,reason,details) VALUES($1,$2,'Late payment: refund needed',$3)", [order.id, order.buyer_id, 'Paid after the order was cancelled and the item was no longer available. Refund in Paystack. Reference: ' + reference]);
+        await client.query("INSERT INTO payment_events(order_id,provider,event_type,provider_event_id,payload) VALUES($1,'paystack','charge.success',$2,$3) ON CONFLICT(provider_event_id) DO NOTHING", [order.id, String(providerData.id), providerData]);
+        await client.query('COMMIT');
+        console.error('REFUND NEEDED: late payment', reference);
+        return 'refund_needed';
+      }
+    }
     if (order.status !== 'awaiting_payment' || providerData.reference !== reference || Number(providerData.amount) !== Number(order.item_amount_kobo) || providerData.currency !== 'NGN') throw Object.assign(Error('Payment details do not match this order.'), { status: 409 });
     const fee = Number(providerData.fees || 0);
     await client.query("UPDATE orders SET status='direct_paid',provider_reference=$1,payment_method='paystack_split',gateway_fee_kobo=$2,updated_at=now() WHERE id=$3", [String(providerData.id), fee, order.id]);
@@ -50,11 +65,28 @@ async function recordPaystackSuccess(reference, providerData) {
   } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
 }
 
-// Unpaid orders lapse after 2 hours (unless checkout has started); listings after 30 days.
+// Unpaid direct orders lapse after 2 hours; started checkouts are checked with Paystack after 24 hours.
+// Escrow orders are never auto-cancelled: buyers cannot pay them until a provider is connected.
 const expire=async()=>{
- await pool.query("WITH c AS (UPDATE orders SET status='cancelled',updated_at=now() WHERE status='awaiting_payment' AND payment_reference IS NULL AND created_at<now()-interval '2 hours' RETURNING listing_id) UPDATE listings SET status='active' WHERE id IN (SELECT listing_id FROM c)");
+ await pool.query("WITH c AS (UPDATE orders SET status='cancelled',updated_at=now() WHERE status='awaiting_payment' AND payment_mode='direct_split' AND payment_reference IS NULL AND created_at<now()-interval '2 hours' RETURNING listing_id) UPDATE listings SET status='active' WHERE id IN (SELECT listing_id FROM c)");
  await pool.query("UPDATE listings SET status='removed' WHERE status='active' AND sale_mode IN('fixed','offer') AND created_at<now()-interval '30 days'");
 };
+// Release items held by abandoned checkouts, but only after Paystack confirms no money is moving.
+const releaseAbandoned=async()=>{
+ if(!process.env.PAYSTACK_SECRET_KEY)return;
+ const stale=(await pool.query("SELECT id,payment_reference FROM orders WHERE status='awaiting_payment' AND payment_mode='direct_split' AND payment_reference IS NOT NULL AND updated_at<now()-interval '24 hours' ORDER BY updated_at LIMIT 20")).rows;
+ for(const o of stale){
+  try{
+   let data=null;
+   try{data=await paystackRequest('/transaction/verify/'+encodeURIComponent(o.payment_reference),null,'GET');}
+   catch(e){if(!/reference not found/i.test(e.message))throw e;}
+   if(data?.status==='success'){await recordPaystackSuccess(o.payment_reference,data);continue;}
+   if(data&&!['abandoned','failed','reversed'].includes(data.status)){await pool.query("UPDATE orders SET updated_at=now() WHERE id=$1",[o.id]);continue;}
+   await pool.query("WITH c AS (UPDATE orders SET status='cancelled',updated_at=now() WHERE id=$1 AND status='awaiting_payment' RETURNING listing_id) UPDATE listings SET status='active' WHERE status='sold' AND id IN (SELECT listing_id FROM c)",[o.id]);
+  }catch(e){console.error('Checkout check failed:',o.payment_reference,e.message);await pool.query("UPDATE orders SET updated_at=now() WHERE id=$1",[o.id]);}
+ }
+};
+
 // Termii is optional: marketplace actions continue if SMS is not configured.
 async function sendSMS(to, message) {
   const key=process.env.TERMII_API_KEY, sender=process.env.TERMII_SENDER_ID;
@@ -67,19 +99,55 @@ async function sendSMS(to, message) {
 }
 const noContact=t=>{if(/(?:\+?234|\b0)[\s.-]*[789](?:[\s.-]*\d){9}|\S+@\S+\.\S+/.test(t||''))throw Object.assign(Error('Remove phone numbers and email addresses. Contacts are shared after payment.'),{status:400});};
 
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.4.4', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.4.7', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
+function mailer(){
+  const {SMTP_HOST,SMTP_PORT,SMTP_SECURE,SMTP_USER,SMTP_PASS,SMTP_FROM}=process.env;
+  if(!SMTP_HOST||!SMTP_USER||!SMTP_PASS||!SMTP_FROM) throw Object.assign(Error('Email service is not configured. Add SMTP settings before registering.'),{status:503});
+  return nodemailer.createTransport({host:SMTP_HOST,port:Number(SMTP_PORT||587),secure:String(SMTP_SECURE||'false')==='true',auth:{user:SMTP_USER,pass:SMTP_PASS}});
+}
+async function sendAccountMail(to,subject,html,text){ await mailer().sendMail({from:process.env.SMTP_FROM,to,subject,html,text}); }
+function emailLink(pathname,token){const base=(process.env.APP_URL||'').replace(/\/$/,'');if(!base)throw Object.assign(Error('APP_URL is not configured.'),{status:503});return `${base}/account.html?${pathname}=${encodeURIComponent(token)}`;}
+async function createEmailToken(userId,type){
+  const raw=crypto.randomBytes(32).toString('hex');
+  await pool.query('DELETE FROM account_tokens WHERE user_id=$1 AND token_type=$2',[userId,type]);
+  await pool.query('INSERT INTO account_tokens(user_id,token_hash,token_type,expires_at) VALUES($1,$2,$3,now()+$4::interval)',[userId,sha256(raw),type,type==='verify'?'24 hours':'1 hour']);
+  return raw;
+}
 app.post('/api/auth/register', run(async (req, res) => {
-  const d = z.object({ fullName: z.string().min(2), email: z.string().email(), phone: z.string().min(7), password: z.string().min(10), role: z.enum(['buyer','seller','both']), state: z.string().min(2), city: z.string().min(2), address: z.string().min(5), accountKind:z.enum(['individual','business']).default('individual'), businessName:z.string().max(180).optional() }).parse(req.body);
+  const d = z.object({ fullName: z.string().min(2), email: z.string().email(), phone: z.string().min(7), password: z.string().min(10), role: z.enum(['buyer','seller']), state: z.string().min(2), city: z.string().min(2), address: z.string().min(5), accountKind:z.enum(['individual','business']).default('individual'), businessName:z.string().max(180).optional() }).parse(req.body);
   if (d.email.toLowerCase() === (process.env.ADMIN_EMAIL||'').toLowerCase()) return res.status(403).json({ error: 'This email cannot be registered.' });
-  const r = await pool.query("INSERT INTO users(full_name,email,phone,password_hash,role,state,city,address,status,account_kind,business_name) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,full_name,email,phone,role,status,account_kind,business_name", [d.fullName, d.email.toLowerCase(), d.phone, await hash(d.password), d.role, d.state, d.city, d.address, 'pending', d.accountKind, d.businessName || null]);
-  sendSMS(d.phone, `Welcome to GetLiquidate, ${d.fullName}. Your account has been created and is awaiting verification.`);
-  res.status(201).json({ user: r.rows[0], message: 'Account created. Your account must be verified by the marketplace administrator before trading.' });
+  // Fail before creating an account if outbound email is not configured.
+  mailer(); if(!process.env.APP_URL) return res.status(503).json({error:'APP_URL is not configured.'});
+  const r = await pool.query("INSERT INTO users(full_name,email,phone,password_hash,role,state,city,address,status,account_kind,business_name,email_verified) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,false) RETURNING id,full_name,email,phone,role,status,account_kind,business_name", [d.fullName, d.email.toLowerCase(), d.phone, await hash(d.password), d.role, d.state, d.city, d.address, d.accountKind, d.businessName || null]);
+  const raw=await createEmailToken(r.rows[0].id,'verify'); const link=emailLink('verify',raw);
+  await sendAccountMail(d.email,'Confirm your GetLiquidate email',`<div style="font-family:Arial;max-width:560px;margin:auto"><h2>Welcome to GetLiquidate, ${d.fullName.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}!</h2><p>Please confirm your email address to activate email verification on your account.</p><p><a href="${link}" style="display:inline-block;background:#064532;color:#fff;padding:14px 22px;border-radius:8px;text-decoration:none">Verify email address</a></p><p>This link expires in 24 hours. If you did not create this account, ignore this email.</p></div>`,`Confirm your GetLiquidate email: ${link}\nThis link expires in 24 hours.`);
+  sendSMS(d.phone, `Welcome to GetLiquidate, ${d.fullName}. Please check your email to verify your account.`);
+  res.status(201).json({ user: r.rows[0], message: 'Account created. We have emailed you a verification link. Please verify your email before signing in.' });
+}));
+app.get('/api/auth/verify-email', run(async(req,res)=>{
+  const raw=String(req.query.token||''); if(!/^[a-f0-9]{64}$/.test(raw))return res.status(400).json({error:'This verification link is invalid.'});
+  const c=await pool.connect();try{await c.query('BEGIN');const t=(await c.query("SELECT * FROM account_tokens WHERE token_hash=$1 AND token_type='verify' AND expires_at>now() FOR UPDATE",[sha256(raw)])).rows[0];if(!t){await c.query('ROLLBACK');return res.status(400).json({error:'This verification link has expired or was already used. Request a new one.'});}await c.query('UPDATE users SET email_verified=true WHERE id=$1',[t.user_id]);await c.query('DELETE FROM account_tokens WHERE user_id=$1 AND token_type=$2',[t.user_id,'verify']);await c.query('COMMIT');res.json({message:'Your email has been verified. You can now sign in.'});}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+}));
+app.post('/api/auth/resend-verification',run(async(req,res)=>{
+  const d=z.object({email:z.string().email()}).parse(req.body);const u=(await pool.query('SELECT id,email,full_name,email_verified FROM users WHERE email=$1',[d.email.toLowerCase()])).rows[0];
+  if(u&&!u.email_verified&&u.role!=='admin'){const raw=await createEmailToken(u.id,'verify');const link=emailLink('verify',raw);await sendAccountMail(u.email,'Verify your GetLiquidate email',`<p>Hello ${u.full_name},</p><p><a href="${link}">Verify your email address</a></p><p>This link expires in 24 hours.</p>`,`Verify your GetLiquidate email: ${link}`);}
+  res.json({message:'If that account exists and needs verification, a new verification email has been sent.'});
+}));
+app.post('/api/auth/forgot-password',run(async(req,res)=>{
+  const d=z.object({email:z.string().email()}).parse(req.body);const u=(await pool.query('SELECT id,email,full_name FROM users WHERE email=$1',[d.email.toLowerCase()])).rows[0];
+  if(u){const raw=await createEmailToken(u.id,'reset');const link=emailLink('reset',raw);await sendAccountMail(u.email,'Reset your GetLiquidate password',`<div style="font-family:Arial"><p>Hello ${u.full_name},</p><p>We received a request to reset your password.</p><p><a href="${link}">Reset my password</a></p><p>This link expires in one hour. If you did not request this, ignore this email.</p></div>`,`Reset your GetLiquidate password: ${link}\nThis link expires in one hour.`);}
+  res.json({message:'If an account exists for that email, a password reset link has been sent.'});
+}));
+app.post('/api/auth/reset-password',run(async(req,res)=>{
+  const d=z.object({token:z.string().regex(/^[a-f0-9]{64}$/),password:z.string().min(10)}).parse(req.body);const c=await pool.connect();try{await c.query('BEGIN');const t=(await c.query("SELECT * FROM account_tokens WHERE token_hash=$1 AND token_type='reset' AND expires_at>now() FOR UPDATE",[sha256(d.token)])).rows[0];if(!t){await c.query('ROLLBACK');return res.status(400).json({error:'This password reset link has expired or was already used. Request another link.'});}await c.query('UPDATE users SET password_hash=$1 WHERE id=$2',[await hash(d.password),t.user_id]);await c.query('DELETE FROM account_tokens WHERE user_id=$1 AND token_type=$2',[t.user_id,'reset']);await c.query('COMMIT');res.json({message:'Your password has been reset. You can now sign in.'});}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }));
 app.post('/api/auth/login', run(async (req, res) => {
   const d = z.object({ email: z.string().email(), password: z.string() }).parse(req.body);
   const r = await pool.query('SELECT * FROM users WHERE email=$1', [d.email.toLowerCase()]); const u = r.rows[0];
   if (!u || !(await compare(d.password, u.password_hash))) return res.status(401).json({ error: 'Invalid email or password.' });
   if (u.status === 'suspended') return res.status(403).json({ error: 'This account is suspended.' });
+  if(u.role!=='admin'&&!u.email_verified)return res.status(403).json({error:'Please verify your email before signing in.',code:'EMAIL_NOT_VERIFIED'});
   res.json({ token: token(u), user: { id: u.id, name: u.full_name, email: u.email, role: u.role, status: u.status } });
 }));
 app.get('/api/me', auth, run(async (req, res) => { const r = await pool.query('SELECT id,full_name,email,phone,role,status,state,city,account_kind,business_name,(paystack_subaccount_code IS NOT NULL) AS direct_payout_enabled FROM users WHERE id=$1', [req.user.sub]); res.json({ user: r.rows[0] }); }));
@@ -162,7 +230,7 @@ app.post('/api/orders/:id/pay',auth,verified,run(async(req,res)=>{
  if(order.payment_reference && order.payment_authorization_url) return res.json({authorizationUrl:order.payment_authorization_url,reference:order.payment_reference,paymentMode:'direct_split',message:'Continue your existing checkout.'});
  if(order.payment_reference) return res.status(409).json({error:'A payment attempt is already being prepared or checked. Refresh your order in a moment.'});
  const reference='GLD-'+order.id.replaceAll('-','').slice(0,20)+'-'+crypto.randomBytes(4).toString('hex');
- const claimed=await pool.query("UPDATE orders SET payment_reference=$1 WHERE id=$2 AND status='awaiting_payment' AND payment_reference IS NULL RETURNING id",[reference,order.id]); if(!claimed.rows[0]) return res.status(409).json({error:'A checkout has already been started for this order. Refresh your dashboard.'});
+ const claimed=await pool.query("UPDATE orders SET payment_reference=$1,updated_at=now() WHERE id=$2 AND status='awaiting_payment' AND payment_reference IS NULL RETURNING id",[reference,order.id]); if(!claimed.rows[0]) return res.status(409).json({error:'A checkout has already been started for this order. Refresh your dashboard.'});
  const callback=process.env.PAYSTACK_CALLBACK_URL || `${req.protocol}://${req.get('host')}/payment-return.html`;
  try { const data=await paystackRequest('/transaction/initialize',{email:order.buyer_email,amount:Number(order.item_amount_kobo),currency:'NGN',reference,subaccount:order.paystack_subaccount_code,transaction_charge:Number(order.commission_kobo),bearer:'account',callback_url:callback,metadata:{order_id:order.id,platform:'GetLiquidate',payment_mode:'direct_split'}}); await pool.query('UPDATE orders SET payment_authorization_url=$1 WHERE id=$2 AND payment_reference=$3',[data.authorization_url,order.id,reference]); res.json({authorizationUrl:data.authorization_url,reference:data.reference,paymentMode:'direct_split',message:'Continue to Paystack. The seller and GetLiquidate commission are split at settlement.'}); }
  catch(e){await pool.query("UPDATE orders SET payment_reference=NULL,payment_authorization_url=NULL WHERE id=$1 AND status='awaiting_payment'",[order.id]);throw e;}
@@ -171,7 +239,7 @@ app.get('/api/payments/verify/:reference',auth,verified,run(async(req,res)=>{
  const order=(await pool.query('SELECT id,buyer_id,payment_mode FROM orders WHERE payment_reference=$1',[req.params.reference])).rows[0]; if(!order||order.buyer_id!==req.user.sub)return res.sendStatus(404);
  const verifiedPayment=await paystackRequest('/transaction/verify/'+encodeURIComponent(req.params.reference),null,'GET');
  if(verifiedPayment.status!=='success')return res.status(409).json({error:'Payment has not been confirmed by the payment provider.'});
- await recordPaystackSuccess(req.params.reference,verifiedPayment); res.json({ok:true,message:'Payment verified.',orderId:order.id});
+ const result=await recordPaystackSuccess(req.params.reference,verifiedPayment); if(result==='refund_needed')return res.status(409).json({error:'Your payment arrived after this order was cancelled and the item is no longer available. Please contact support for a refund.'}); res.json({ok:true,message:'Payment verified.',orderId:order.id});
 }));
 app.post('/api/payments/paystack/webhook',run(async(req,res)=>{
  if(!process.env.PAYSTACK_SECRET_KEY) return res.sendStatus(503); const sig=String(req.headers['x-paystack-signature']||''); const raw=req.rawBody||Buffer.from(''); const expected=crypto.createHmac('sha512',process.env.PAYSTACK_SECRET_KEY||'').update(raw).digest('hex');
@@ -212,6 +280,7 @@ async function start(){
  const {ADMIN_EMAIL:e,ADMIN_PASSWORD:p}=process.env;
  if(e&&p&&p.length>=12) await pool.query("INSERT INTO users(full_name,email,phone,password_hash,role,state,city,address,status) VALUES('Administrator',$1,'admin:'||$1::text,$2,'admin','-','-','-','verified') ON CONFLICT(email) DO UPDATE SET role='admin',status='verified'",[e.toLowerCase(),await hash(p)]);
  await expire(); setInterval(()=>expire().catch(console.error),60000);
+ releaseAbandoned().catch(console.error); setInterval(()=>releaseAbandoned().catch(console.error),10*60000);
  const port=process.env.PORT||4000; app.listen(port,'0.0.0.0',()=>console.log(`GetLiquidate running on ${port}`));
 }
 start().catch(err=>{console.error('Startup failed:',err);process.exit(1);});
