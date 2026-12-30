@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS audit_logs(id UUID PRIMARY KEY DEFAULT gen_random_uui
 -- Marketplace expansion: individual/business profiles, listing sale modes and auctions.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS account_kind TEXT NOT NULL DEFAULT 'individual' CHECK(account_kind IN ('individual','business'));
 ALTER TABLE users ADD COLUMN IF NOT EXISTS business_name TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_code_hash TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_code_expires TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_code_tries INT NOT NULL DEFAULT 0;
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS sale_mode TEXT NOT NULL DEFAULT 'offer' CHECK(sale_mode IN ('fixed','offer','auction','hybrid'));
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS auction_end_at TIMESTAMPTZ;
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS buy_now_price_kobo BIGINT;

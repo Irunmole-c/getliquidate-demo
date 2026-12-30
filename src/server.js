@@ -99,7 +99,7 @@ async function sendSMS(to, message) {
 }
 const noContact=t=>{if(/(?:\+?234|\b0)[\s.-]*[789](?:[\s.-]*\d){9}|\S+@\S+\.\S+/.test(t||''))throw Object.assign(Error('Remove phone numbers and email addresses. Contacts are shared after payment.'),{status:400});};
 
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.4.7', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.5.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   const {SMTP_HOST,SMTP_PORT,SMTP_SECURE,SMTP_USER,SMTP_PASS,SMTP_FROM}=process.env;
@@ -141,6 +141,38 @@ app.post('/api/auth/forgot-password',run(async(req,res)=>{
 }));
 app.post('/api/auth/reset-password',run(async(req,res)=>{
   const d=z.object({token:z.string().regex(/^[a-f0-9]{64}$/),password:z.string().min(10)}).parse(req.body);const c=await pool.connect();try{await c.query('BEGIN');const t=(await c.query("SELECT * FROM account_tokens WHERE token_hash=$1 AND token_type='reset' AND expires_at>now() FOR UPDATE",[sha256(d.token)])).rows[0];if(!t){await c.query('ROLLBACK');return res.status(400).json({error:'This password reset link has expired or was already used. Request another link.'});}await c.query('UPDATE users SET password_hash=$1 WHERE id=$2',[await hash(d.password),t.user_id]);await c.query('DELETE FROM account_tokens WHERE user_id=$1 AND token_type=$2',[t.user_id,'reset']);await c.query('COMMIT');res.json({message:'Your password has been reset. You can now sign in.'});}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
+}));
+app.get('/api/config',(req,res)=>res.json({googleClientId:process.env.GOOGLE_CLIENT_ID||null}));
+app.post('/api/auth/google',run(async(req,res)=>{
+  const {credential}=z.object({credential:z.string().min(20)}).parse(req.body);
+  const r=await fetch('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(credential)),g=await r.json();
+  if(!r.ok||!process.env.GOOGLE_CLIENT_ID||g.aud!==process.env.GOOGLE_CLIENT_ID||String(g.email_verified)!=='true')return res.status(401).json({error:'Google sign-in failed.'});
+  const email=g.email.toLowerCase(),u=(await pool.query('SELECT * FROM users WHERE email=$1',[email])).rows[0];
+  if(!u)return res.json({email,name:g.name||''});
+  if(u.status==='suspended'||u.role==='admin')return res.status(403).json({error:'Use your password to sign in.'});
+  // An unverified account may have been made by someone else: drop its password.
+  if(!u.email_verified)await pool.query('UPDATE users SET email_verified=true,password_hash=$1 WHERE id=$2',[await hash(crypto.randomBytes(32).toString('hex')),u.id]);
+  res.json({token:token(u),user:{id:u.id,name:u.full_name,email:u.email,role:u.role,status:u.status}});
+}));
+const codeHash=(id,c)=>crypto.createHmac('sha256',process.env.JWT_SECRET).update(id+c).digest('hex');
+app.post('/api/phone/send',auth,run(async(req,res)=>{
+  const id=req.user.id||req.user.sub;
+  if(!process.env.TERMII_API_KEY||!process.env.TERMII_SENDER_ID)return res.status(503).json({error:'Phone verification is not available yet.'});
+  const code=String(crypto.randomInt(100000,1000000));
+  // One code per minute.
+  const u=(await pool.query("UPDATE users SET phone_code_hash=$1,phone_code_expires=now()+interval '10 minutes',phone_code_tries=0 WHERE id=$2 AND (phone_code_expires IS NULL OR phone_code_expires<now()+interval '9 minutes') RETURNING phone",[codeHash(id,code),id])).rows[0];
+  if(!u)return res.status(429).json({error:'Please wait a minute before asking again.'});
+  const to=u.phone.replace(/\D/g,'').replace(/^0/,'234');
+  const r=await fetch('https://api.ng.termii.com/api/sms/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,from:process.env.TERMII_SENDER_ID,sms:'Your GetLiquidate code is '+code,type:'plain',channel:process.env.TERMII_CHANNEL||'generic',api_key:process.env.TERMII_API_KEY})});
+  if(!r.ok)return res.status(502).json({error:'The text could not be sent.'});
+  res.json({message:'Code sent.'});
+}));
+app.post('/api/phone/confirm',auth,run(async(req,res)=>{
+  const id=req.user.id||req.user.sub,{code}=z.object({code:z.string().regex(/^\d{6}$/)}).parse(req.body);
+  const u=(await pool.query('UPDATE users SET phone_code_tries=phone_code_tries+1 WHERE id=$1 AND phone_code_tries<5 AND phone_code_expires>now() RETURNING phone_code_hash',[id])).rows[0];
+  if(!u||u.phone_code_hash!==codeHash(id,code))return res.status(400).json({error:'Wrong or expired code.'});
+  await pool.query('UPDATE users SET phone_verified=true,phone_code_hash=NULL WHERE id=$1',[id]);
+  res.json({message:'Phone number verified.'});
 }));
 app.post('/api/auth/login', run(async (req, res) => {
   const d = z.object({ email: z.string().email(), password: z.string() }).parse(req.body);
