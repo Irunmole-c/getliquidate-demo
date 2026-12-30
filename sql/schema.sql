@@ -1,5 +1,5 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE TABLE IF NOT EXISTS users(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),full_name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,phone TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN('buyer','seller','both','admin')),state TEXT NOT NULL,city TEXT NOT NULL,address TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','verified','suspended')),created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS users(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),full_name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,phone TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN('buyer','seller','admin')),state TEXT NOT NULL,city TEXT NOT NULL,address TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','verified','suspended')),created_at TIMESTAMPTZ DEFAULT now());
 CREATE TABLE IF NOT EXISTS listings(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),seller_id UUID NOT NULL REFERENCES users(id),title TEXT NOT NULL,category TEXT NOT NULL,description TEXT NOT NULL,condition TEXT NOT NULL CHECK(condition IN('like_new','very_good','good','fair')),asking_price_kobo BIGINT NOT NULL CHECK(asking_price_kobo>0),minimum_price_kobo BIGINT,state TEXT NOT NULL,city TEXT NOT NULL,images TEXT[] NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','active','rejected','sold','removed')),created_at TIMESTAMPTZ DEFAULT now());
 CREATE INDEX IF NOT EXISTS listings_search_idx ON listings(status,created_at DESC);
 CREATE TABLE IF NOT EXISTS offers(id UUID PRIMARY KEY DEFAULT gen_random_uuid(),listing_id UUID NOT NULL REFERENCES listings(id),buyer_id UUID NOT NULL REFERENCES users(id),amount_kobo BIGINT NOT NULL CHECK(amount_kobo>0),message TEXT,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','accepted','rejected','withdrawn','outbid')),created_at TIMESTAMPTZ DEFAULT now());
@@ -60,3 +60,18 @@ CREATE TABLE IF NOT EXISTS listing_images(
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS listing_images_owner_idx ON listing_images(owner_id,created_at DESC);
+
+
+-- Email ownership verification and secure password reset tokens.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT true;
+-- Existing accounts remain usable; all newly registered accounts explicitly start unverified.
+ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT false;
+CREATE TABLE IF NOT EXISTS account_tokens(
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ token_hash TEXT NOT NULL UNIQUE,
+ token_type TEXT NOT NULL CHECK(token_type IN ('verify','reset')),
+ expires_at TIMESTAMPTZ NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS account_tokens_user_type_idx ON account_tokens(user_id,token_type);
