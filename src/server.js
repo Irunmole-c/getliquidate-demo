@@ -108,7 +108,7 @@ app.use(['/api/listings','/api/offers','/api/orders','/api/auctions'],(req,res,n
     next();
   }));
 });
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.5.3', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.5.4', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
@@ -236,7 +236,7 @@ app.post('/api/listings/:id/offers', auth, verified, run(async (req,res) => {
   if (!['buyer','both','admin'].includes(req.user.role)) return res.sendStatus(403);
   const d=z.object({amountKobo:money,message:z.string().max(500).optional()}).parse(req.body); noContact(d.message);
   const l=(await pool.query("SELECT * FROM listings WHERE id=$1 AND status='active'",[req.params.id])).rows[0];
-  if(!l)return res.sendStatus(404); if(!['offer','hybrid'].includes(l.sale_mode))return res.status(400).json({error:'This listing is not accepting offers.'}); if(l.seller_id===req.user.sub)return res.status(400).json({error:'You cannot make an offer on your own listing.'});
+  if(!l)return res.sendStatus(404); if(!['offer','fixed','hybrid'].includes(l.sale_mode))return res.status(400).json({error:'This listing is not accepting offers.'}); if(l.seller_id===req.user.sub)return res.status(400).json({error:'You cannot make an offer on your own listing.'});
   if(d.amountKobo < Number(l.minimum_price_kobo||1))return res.status(400).json({error:'Offer is below the seller minimum.'});
   const r=await pool.query('INSERT INTO offers(listing_id,buyer_id,amount_kobo,message) VALUES($1,$2,$3,$4) RETURNING *',[l.id,req.user.sub,d.amountKobo,d.message||null]); await audit(req.user.sub,'offer_submitted','offer',r.rows[0].id); res.status(201).json({offer:r.rows[0]});
 }));

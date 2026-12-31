@@ -168,3 +168,8 @@ h1,h2,h3,.price{font-family:'Bricolage Grotesque',sans-serif!important;letter-sp
 #listingForm input,#listingForm select,#listingForm textarea{width:100%;box-sizing:border-box;min-height:50px;border:1.5px solid #8aa196;border-radius:10px;padding:10px 14px;font-size:16px;background:#fff}#listingForm .btn{width:100%}
 .photo{display:block;border:2px dashed #8aa196;border-radius:14px;padding:18px;text-align:center;background:#f6f8f4;cursor:pointer}.photo input{position:absolute;opacity:0;width:1px}.photo img{display:block;max-width:100%;max-height:220px;margin:0 auto 8px;border-radius:10px}
 .dash-tabs{display:flex;gap:6px;overflow-x:auto;margin:0 0 14px}.dash-tabs a{padding:10px 14px;border-radius:99px;border:1px solid #dde5e0;white-space:nowrap;color:#073b2b}.dash-tabs a.on{background:#073b2b;color:#fff}
+
+[hidden]{display:none!important}.footer-brand img{filter:drop-shadow(0 0 2px #fff) drop-shadow(0 0 2px #fff);background:none;width:190px;height:90px}
+#listingForm .formgrid{grid-template-columns:1fr}#listingForm h3{margin:14px 0 0;border-bottom:2px solid #e3e9e2;padding-bottom:6px}
+.upl{display:block;position:static;border:2px dashed #8aa196;border-radius:14px;padding:18px;text-align:center;background:#f6f8f4;cursor:pointer}#listingForm .upl input{position:absolute;opacity:0;width:1px;min-height:1px}.upl img{display:block;max-width:100%;max-height:220px;margin:0 auto 8px}
+#listingForm .choices label{display:flex;gap:12px;border:2px solid #dde5e0;border-radius:14px;padding:14px;font-weight:400}#listingForm .choices input{width:22px;min-height:22px;flex:none}#listingForm .choices b{display:block}#listingForm .choices label:has(input:checked){border-color:#073b2b;background:#eef5e6}
