@@ -108,7 +108,7 @@ app.use(['/api/listings','/api/offers','/api/orders','/api/auctions'],(req,res,n
     next();
   }));
 });
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.6.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.6.2', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
@@ -222,23 +222,24 @@ app.get('/api/images/:id', run(async(req,res)=>{
  res.set('Content-Type',r.rows[0].mime_type).set('Cache-Control','public, max-age=31536000, immutable').send(r.rows[0].image_data);
 }));
 app.get('/api/item/:id',run(async(req,res)=>{
-  const l=(await pool.query("SELECT l.*,u.full_name AS seller_name FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.id::text=$1 AND l.status='active'",[req.params.id])).rows[0];
+  const l=(await pool.query("SELECT l.*,u.full_name AS seller_name,(SELECT max(b.amount_kobo) FROM bids b WHERE b.listing_id=l.id) current_bid,(SELECT count(*) FROM bids b WHERE b.listing_id=l.id) bid_count FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.id::text=$1 AND l.status='active'",[req.params.id])).rows[0];
   if(!l)return res.status(404).json({error:'This item is no longer available.'});
   res.json({listing:l});
 }));
 app.get('/api/listings', run(async (req, res) => {
-  const r = await pool.query("SELECT l.*,u.full_name AS seller_name FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.status='active' AND ($1='' OR (l.title||' '||l.description) ILIKE '%'||$1||'%') AND ($2='' OR l.category=$2) ORDER BY l.created_at DESC LIMIT 100", [String(req.query.q || ''), String(req.query.category || '')]); res.json({ listings: r.rows });
+  const r = await pool.query("SELECT l.*,u.full_name AS seller_name,(SELECT max(b.amount_kobo) FROM bids b WHERE b.listing_id=l.id) current_bid,(SELECT count(*) FROM bids b WHERE b.listing_id=l.id) bid_count FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.status='active' AND ($1='' OR (l.title||' '||l.description) ILIKE '%'||$1||'%') AND ($2='' OR l.category=$2) ORDER BY l.created_at DESC LIMIT 100", [String(req.query.q || ''), String(req.query.category || '')]); res.json({ listings: r.rows });
 }));
 app.post('/api/listings', auth, verified, run(async (req, res) => {
   if (!['seller','both','admin'].includes(req.user.role)) return res.sendStatus(403);
   const d = z.object({ title:z.string().min(3), category:z.string().min(2), description:z.string().min(20), condition:z.enum(['like_new','very_good','good','fair']), askingPriceKobo:money, minimumPriceKobo:money.optional(), state:z.string().min(2), city:z.string().min(2), images:z.array(z.string().url()).max(8).default([]), saleMode:z.enum(['fixed','offer','auction','hybrid']).default('offer'), auctionEndAt:z.string().datetime().optional(), buyNowPriceKobo:money.optional() }).parse(req.body);
   noContact(d.title+' '+d.description);
+  const ship=z.object({shippingFeeKobo:z.number().int().min(0).max(1e12).optional(),shippingDetails:z.string().max(500).optional()}).parse(req.body); noContact(ship.shippingDetails);
   if(['auction','hybrid'].includes(d.saleMode) && (!d.auctionEndAt || new Date(d.auctionEndAt)<=new Date())) return res.status(400).json({error:'Choose a future auction end date and time.'});
   const r = await pool.query("INSERT INTO listings(seller_id,title,category,description,condition,asking_price_kobo,minimum_price_kobo,state,city,images,status,sale_mode,auction_end_at,buy_now_price_kobo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13) RETURNING *", [req.user.sub,d.title,d.category,d.description,d.condition,d.askingPriceKobo,d.minimumPriceKobo||null,d.state,d.city,d.images,d.saleMode,d.auctionEndAt||null,d.buyNowPriceKobo||null]);
+  await pool.query('UPDATE listings SET shipping_fee_kobo=$1,shipping_details=$2 WHERE id=$3',[ship.shippingFeeKobo??null,ship.shippingDetails||null,r.rows[0].id]);
   await audit(req.user.sub,'listing_submitted','listing',r.rows[0].id); const owner=(await pool.query('SELECT phone FROM users WHERE id=$1',[req.user.sub])).rows[0]; sendSMS(owner?.phone,`GetLiquidate: your listing '${d.title}' has been submitted for administrator review.`); res.status(201).json({ listing:r.rows[0], message:'Listing submitted for admin review.' });
 }));
 app.post('/api/listings/:id/offers', auth, verified, run(async (req,res) => {
-  if (!['buyer','both','admin'].includes(req.user.role)) return res.sendStatus(403);
   const d=z.object({amountKobo:money,message:z.string().max(500).optional()}).parse(req.body); noContact(d.message);
   const l=(await pool.query("SELECT * FROM listings WHERE id=$1 AND status='active'",[req.params.id])).rows[0];
   if(!l)return res.sendStatus(404); if(!['offer','fixed','hybrid'].includes(l.sale_mode))return res.status(400).json({error:'This listing is not accepting offers.'}); if(l.seller_id===req.user.sub)return res.status(400).json({error:'You cannot make an offer on your own listing.'});
@@ -251,7 +252,6 @@ app.get('/api/auctions',run(async(req,res)=>{
 }));
 app.get('/api/listings/:id/bids',run(async(req,res)=>{const r=await pool.query('SELECT b.amount_kobo,b.created_at,u.full_name bidder_name FROM bids b JOIN users u ON u.id=b.bidder_id WHERE b.listing_id=$1 ORDER BY b.amount_kobo DESC,b.created_at ASC LIMIT 30',[req.params.id]);res.json({bids:r.rows});}));
 app.post('/api/listings/:id/bids',auth,verified,run(async(req,res)=>{
- if(!['buyer','both','admin'].includes(req.user.role))return res.sendStatus(403);
  const d=z.object({amountKobo:money}).parse(req.body);const c=await pool.connect();try{await c.query('BEGIN');const l=(await c.query("SELECT * FROM listings WHERE id=$1 AND status='active' AND sale_mode IN('auction','hybrid') FOR UPDATE",[req.params.id])).rows[0];if(!l)throw Object.assign(Error('Auction not found.'),{status:404});if(!l.auction_end_at||new Date(l.auction_end_at)<=new Date())throw Object.assign(Error('This auction has ended.'),{status:409});if(l.seller_id===req.user.sub)throw Object.assign(Error('You cannot bid on your own listing.'),{status:400});const top=(await c.query('SELECT max(amount_kobo) n FROM bids WHERE listing_id=$1',[l.id])).rows[0].n;const floor=top?Number(top)+10000:Number(l.asking_price_kobo);if(d.amountKobo<floor)throw Object.assign(Error('Your bid must be at least '+Math.ceil(floor/100)+' naira.'),{status:400});const b=await c.query('INSERT INTO bids(listing_id,bidder_id,amount_kobo) VALUES($1,$2,$3) RETURNING *',[l.id,req.user.sub,d.amountKobo]);await c.query('COMMIT');res.status(201).json({bid:b.rows[0],message:'Your bid has been recorded.'});}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }));
 // Buy-now creates a normal order record; payment is only available when a live provider key is configured.

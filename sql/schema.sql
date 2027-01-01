@@ -79,3 +79,6 @@ CREATE TABLE IF NOT EXISTS account_tokens(
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS account_tokens_user_type_idx ON account_tokens(user_id,token_type);
+
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS shipping_fee_kobo BIGINT;
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS shipping_details TEXT;

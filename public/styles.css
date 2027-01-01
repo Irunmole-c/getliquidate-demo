@@ -185,3 +185,7 @@ h1,h2,h3,.price{font-family:'Bricolage Grotesque',sans-serif!important;letter-sp
 .sheet{border:0;border-radius:18px;padding:22px;width:min(88vw,380px)}.sheet::backdrop{background:#0008}.sheet input{width:100%;box-sizing:border-box;min-height:50px;font-size:18px;padding:0 12px;margin-bottom:12px}.sheet .btn{width:100%;margin-top:8px}
 .line{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid #e3e9e2}.line img{width:76px;height:76px;object-fit:cover;border-radius:10px}.line div{flex:1}.line strong{display:block}.line .x{border:0;background:#f1f4ef;width:38px;height:38px;border-radius:50%}.sum{display:flex;justify-content:space-between;font-size:18px}
 .detail .product-card{max-width:560px;margin:auto}.detail .product-card img{width:100%;height:auto;max-height:420px;object-fit:contain}.market-tabs a.on{background:#073b2b;color:#fff}.product-card .btn{white-space:nowrap;padding:0 8px;width:100%;margin-top:6px}
+
+.ticket .ladder{list-style:none;margin:16px 0;padding:0;width:100%}.ticket .ladder li{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#ffffffb3;border-radius:12px;padding:10px 14px;margin:8px 0;color:#073b2b;font-size:18px}.ticket .ladder li span{all:unset;font-size:14px}.ticket .ladder li.win{background:#073b2b;color:#fff;font-size:26px}
+
+.ticket .ladder li.ask b{text-decoration:line-through;opacity:.65}
