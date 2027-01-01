@@ -108,7 +108,7 @@ app.use(['/api/listings','/api/offers','/api/orders','/api/auctions'],(req,res,n
     next();
   }));
 });
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.5.7', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.6.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
@@ -221,6 +221,11 @@ app.get('/api/images/:id', run(async(req,res)=>{
  if(!r.rows[0]) return res.sendStatus(404);
  res.set('Content-Type',r.rows[0].mime_type).set('Cache-Control','public, max-age=31536000, immutable').send(r.rows[0].image_data);
 }));
+app.get('/api/item/:id',run(async(req,res)=>{
+  const l=(await pool.query("SELECT l.*,u.full_name AS seller_name FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.id::text=$1 AND l.status='active'",[req.params.id])).rows[0];
+  if(!l)return res.status(404).json({error:'This item is no longer available.'});
+  res.json({listing:l});
+}));
 app.get('/api/listings', run(async (req, res) => {
   const r = await pool.query("SELECT l.*,u.full_name AS seller_name FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.status='active' AND ($1='' OR (l.title||' '||l.description) ILIKE '%'||$1||'%') AND ($2='' OR l.category=$2) ORDER BY l.created_at DESC LIMIT 100", [String(req.query.q || ''), String(req.query.category || '')]); res.json({ listings: r.rows });
 }));
@@ -255,6 +260,7 @@ app.post('/api/listings/:id/buy-now',auth,verified,run(async(req,res)=>{
  const l=(await c.query("SELECT l.*,u.account_kind FROM listings l JOIN users u ON u.id=l.seller_id WHERE l.id=$1 AND l.status='active' FOR UPDATE OF l",[req.params.id])).rows[0];
  if(!l)throw Object.assign(Error('Listing not found.'),{status:404}); if(!['fixed','hybrid'].includes(l.sale_mode))throw Object.assign(Error('This listing is not available for Buy Now.'),{status:400}); if(l.seller_id===req.user.sub)throw Object.assign(Error('You cannot buy your own listing.'),{status:400});
  const amount=Number(l.buy_now_price_kobo||l.asking_price_kobo); const rate=commissionRate(); const fee=Math.round(amount*rate/100); const mode=paymentModeFor(amount,l.account_kind);
+ if(mode==='escrow')throw Object.assign(Error('This item needs protected payment, which is not available yet.'),{status:400});
  const offer=(await c.query("INSERT INTO offers(listing_id,buyer_id,amount_kobo,message,status) VALUES($1,$2,$3,'Buy Now purchase','accepted') RETURNING id",[l.id,req.user.sub,amount])).rows[0];
  const order=(await c.query("INSERT INTO orders(listing_id,offer_id,buyer_id,seller_id,item_amount_kobo,commission_kobo,total_amount_kobo,payment_mode,commission_rate_percent,seller_net_kobo) VALUES($1,$2,$3,$4,$5,$6,$5,$7,$8,$5-$6) RETURNING *",[l.id,offer.id,req.user.sub,l.seller_id,amount,fee,mode,rate])).rows[0];
  await c.query("UPDATE listings SET status='sold' WHERE id=$1",[l.id]); await c.query('COMMIT'); res.status(201).json({order,message: mode==='escrow'?'Order created. Protected escrow payment will be available when the approved escrow provider is connected.':'Order created. Continue to secure platform checkout to complete payment.',paymentMode:mode});
