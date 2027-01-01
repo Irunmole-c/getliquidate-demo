@@ -108,7 +108,7 @@ app.use(['/api/listings','/api/offers','/api/orders','/api/auctions'],(req,res,n
     next();
   }));
 });
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.6.2', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.7.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
@@ -206,7 +206,7 @@ app.get('/api/me', auth, run(async (req, res) => { const r = await pool.query('S
 app.post('/api/uploads/images', auth, verified, run(async(req,res)=>{
  const d=z.object({dataUrl:z.string().min(100).max(6_500_000),fileName:z.string().max(180).optional()}).parse(req.body);
  const count=await pool.query('SELECT count(*)::int n FROM listing_images WHERE owner_id=$1 AND created_at>now()-interval \'1 day\'',[req.user.sub]);
- if(count.rows[0].n>=40) return res.status(429).json({error:'Daily image upload limit reached. Try again tomorrow.'});
+ if(count.rows[0].n>=100) return res.status(429).json({error:'Daily image upload limit reached. Try again tomorrow.'});
  const match=d.dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
  if(!match) return res.status(400).json({error:'Upload a JPG, PNG or WebP image.'});
  const bytes=Buffer.from(match[2],'base64');
@@ -231,7 +231,7 @@ app.get('/api/listings', run(async (req, res) => {
 }));
 app.post('/api/listings', auth, verified, run(async (req, res) => {
   if (!['seller','both','admin'].includes(req.user.role)) return res.sendStatus(403);
-  const d = z.object({ title:z.string().min(3), category:z.string().min(2), description:z.string().min(20), condition:z.enum(['like_new','very_good','good','fair']), askingPriceKobo:money, minimumPriceKobo:money.optional(), state:z.string().min(2), city:z.string().min(2), images:z.array(z.string().url()).max(8).default([]), saleMode:z.enum(['fixed','offer','auction','hybrid']).default('offer'), auctionEndAt:z.string().datetime().optional(), buyNowPriceKobo:money.optional() }).parse(req.body);
+  const d = z.object({ title:z.string().min(3), category:z.string().min(2), description:z.string().min(20), condition:z.enum(['like_new','very_good','good','fair']), askingPriceKobo:money, minimumPriceKobo:money.optional(), state:z.string().min(2), city:z.string().min(2), images:z.array(z.string().url()).max(10).default([]), saleMode:z.enum(['fixed','offer','auction','hybrid']).default('offer'), auctionEndAt:z.string().datetime().optional(), buyNowPriceKobo:money.optional() }).parse(req.body);
   noContact(d.title+' '+d.description);
   const ship=z.object({shippingFeeKobo:z.number().int().min(0).max(1e12).optional(),shippingDetails:z.string().max(500).optional()}).parse(req.body); noContact(ship.shippingDetails);
   if(['auction','hybrid'].includes(d.saleMode) && (!d.auctionEndAt || new Date(d.auctionEndAt)<=new Date())) return res.status(400).json({error:'Choose a future auction end date and time.'});
