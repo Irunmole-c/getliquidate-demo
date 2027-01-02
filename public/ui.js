@@ -5,3 +5,5 @@ window.ask=(title,{input,type='text',ok='Continue'}={})=>new Promise(done=>{cons
 window.num=v=>Number(String(v??'').replace(/,/g,''));
 // Adds commas while typing in any money box.
 document.addEventListener('input',e=>{const i=e.target;if(!i.matches('[data-money]'))return;const d=i.value.replace(/\D/g,'').slice(0,12);i.value=d?Number(d).toLocaleString('en-US'):''});
+window.goLogin=next=>{localStorage.setItem('gl_next',JSON.stringify([next||location.pathname.slice(1)+location.search,Date.now()]));location.href='account.html?mode=login'};
+window.afterLogin=d=>{if(d.needsPhone)return'verify-phone.html';let n;try{n=JSON.parse(localStorage.getItem('gl_next'))}catch{}localStorage.removeItem('gl_next');return n&&Date.now()-n[1]<36e5&&/^[a-z-]*(\.html)?([?#][\w=&,%.-]*)?$/.test(n[0])&&!n[0].startsWith('account')?n[0]||'index.html':'dashboard.html'};

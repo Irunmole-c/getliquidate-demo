@@ -82,3 +82,25 @@ CREATE INDEX IF NOT EXISTS account_tokens_user_type_idx ON account_tokens(user_i
 
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS shipping_fee_kobo BIGINT;
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS shipping_details TEXT;
+
+CREATE TABLE IF NOT EXISTS notifications(id BIGSERIAL PRIMARY KEY,user_id UUID NOT NULL REFERENCES users(id),message TEXT NOT NULL,link TEXT NOT NULL,is_read BOOLEAN NOT NULL DEFAULT false,created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS saved_items(user_id UUID NOT NULL REFERENCES users(id),listing_id UUID NOT NULL REFERENCES listings(id),created_at TIMESTAMPTZ DEFAULT now(),PRIMARY KEY(user_id,listing_id));
+CREATE TABLE IF NOT EXISTS ratings(order_id UUID PRIMARY KEY REFERENCES orders(id),seller_id UUID NOT NULL REFERENCES users(id),buyer_id UUID NOT NULL REFERENCES users(id),stars INT NOT NULL CHECK(stars BETWEEN 1 AND 5),comment TEXT,created_at TIMESTAMPTZ DEFAULT now());
+CREATE OR REPLACE FUNCTION gl_notify() RETURNS trigger AS $$
+DECLARE t TEXT; s UUID;
+BEGIN
+  IF TG_TABLE_NAME='orders' THEN
+    SELECT title INTO t FROM listings WHERE id=NEW.listing_id;
+    IF TG_OP='INSERT' THEN INSERT INTO notifications(user_id,message,link) VALUES(NEW.seller_id,'New order for '||t,'dashboard.html#orders');
+    ELSIF NEW.status<>OLD.status THEN INSERT INTO notifications(user_id,message,link) SELECT u,'Order for '||t||': '||replace(NEW.status,'_',' '),'dashboard.html#orders' FROM unnest(ARRAY[NEW.buyer_id,NEW.seller_id]) u; END IF;
+  ELSE
+    SELECT title,seller_id INTO t,s FROM listings WHERE id=NEW.listing_id;
+    IF TG_TABLE_NAME='bids' THEN INSERT INTO notifications(user_id,message,link) VALUES(s,'New bid on '||t,'item.html?id='||NEW.listing_id);
+    ELSIF TG_OP='INSERT' THEN IF NEW.status='pending' THEN INSERT INTO notifications(user_id,message,link) VALUES(s,'New offer for '||t,'dashboard.html#offers'); END IF;
+    ELSIF NEW.status<>OLD.status THEN INSERT INTO notifications(user_id,message,link) VALUES(NEW.buyer_id,'Your offer for '||t||' was '||NEW.status,'dashboard.html#offers'); END IF;
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS gl_orders ON orders; CREATE TRIGGER gl_orders AFTER INSERT OR UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION gl_notify();
+DROP TRIGGER IF EXISTS gl_offers ON offers; CREATE TRIGGER gl_offers AFTER INSERT OR UPDATE ON offers FOR EACH ROW EXECUTE FUNCTION gl_notify();
+DROP TRIGGER IF EXISTS gl_bids ON bids; CREATE TRIGGER gl_bids AFTER INSERT ON bids FOR EACH ROW EXECUTE FUNCTION gl_notify();

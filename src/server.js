@@ -108,7 +108,68 @@ app.use(['/api/listings','/api/offers','/api/orders','/api/auctions'],(req,res,n
     next();
   }));
 });
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '1.8.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+const sign=t=>crypto.createHmac('sha256',process.env.JWT_SECRET).update('email:'+t).digest('hex');
+// Deleted or suspended accounts cannot keep acting with an old sign-in.
+app.use('/api',(req,res,next)=>{if(req.method==='GET'||!req.headers.authorization)return next();auth(req,res,run(async()=>{const u=(await pool.query('SELECT status FROM users WHERE id=$1',[req.user.sub])).rows[0];if(!u||u.status==='suspended')return res.status(403).json({error:'This account is closed.'});next()}))});
+const checkPassword=async(id,p)=>{const u=(await pool.query('SELECT * FROM users WHERE id=$1',[id])).rows[0];if(!u||!await compare(p||'',u.password_hash))throw Object.assign(Error('Wrong password.'),{status:400});return u};
+app.get('/api/profile',auth,run(async(req,res)=>res.json({user:(await pool.query('SELECT full_name,email,phone,state,city,address,phone_verified FROM users WHERE id=$1',[req.user.sub])).rows[0]})));
+app.patch('/api/profile',auth,run(async(req,res)=>{
+  const d=z.object({name:z.string().trim().min(2).max(100),email:z.string().email(),phone:z.string().min(10).max(20),state:z.string().min(2).max(60),city:z.string().min(2).max(100),address:z.string().max(300).optional(),password:z.string().optional()}).parse(req.body);
+  const phone=d.phone.replace(/\D/g,'').replace(/^234/,'0'),email=d.email.toLowerCase();
+  const old=(await pool.query('SELECT email FROM users WHERE id=$1',[req.user.sub])).rows[0];
+  await pool.query('UPDATE users SET full_name=$1,state=$2,city=$3,address=$4,phone_verified=(phone_verified AND phone=$5),phone=$5 WHERE id=$6',[d.name,d.state,d.city,d.address||'',phone,req.user.sub]);
+  if(email===old.email)return res.json({message:'Profile saved.'});
+  await checkPassword(req.user.sub,d.password);
+  if((await pool.query('SELECT 1 FROM users WHERE email=$1',[email])).rowCount)return res.status(409).json({error:'That email is already in use.'});
+  const t=Buffer.from(JSON.stringify([req.user.sub,email,Date.now()+36e5])).toString('base64url');
+  const link=(process.env.APP_URL||'').replace(/\/$/,'')+'/api/profile/email?t='+t+'&s='+sign(t);
+  await sendAccountMail(email,'Confirm your new email',`<p><a href="${link}">Confirm this email for GetLiquidate</a></p>`,'Confirm your new email: '+link);
+  res.json({message:'Saved. Tap the link sent to your new email to confirm it.'});
+}));
+app.get('/api/profile/email',run(async(req,res)=>{
+  const {t='',s=''}=req.query;if(sign(String(t))!==s)return res.status(400).send('Invalid link.');
+  const [id,email,exp]=JSON.parse(Buffer.from(String(t),'base64url'));if(Date.now()>exp)return res.status(400).send('This link has expired.');
+  await pool.query("UPDATE users SET email=$1 WHERE id=$2 AND status<>'suspended'",[email,id]);res.redirect('/account.html?mode=login');
+}));
+app.post('/api/profile/delete',auth,run(async(req,res)=>{
+  const u=await checkPassword(req.user.sub,req.body?.password);
+  if(u.role==='admin')return res.status(400).json({error:'The admin account cannot be deleted here.'});
+  const busy=await pool.query("SELECT 1 FROM orders WHERE (buyer_id=$1 OR seller_id=$1) AND status IN('awaiting_payment','payment_secured','direct_paid','dispatched','disputed','release_pending') UNION ALL SELECT 1 FROM bids b JOIN listings l ON l.id=b.listing_id WHERE l.status='active' AND (b.bidder_id=$1 OR l.seller_id=$1) LIMIT 1",[u.id]);
+  if(busy.rowCount)return res.status(400).json({error:'Finish your open orders and auctions first.'});
+  await pool.query("UPDATE listings SET status='removed' WHERE seller_id=$1 AND status IN('active','pending')",[u.id]);
+  await pool.query("UPDATE offers SET status='rejected' WHERE buyer_id=$1 AND status='pending'",[u.id]);
+  // Keep order records, but wipe the personal details.
+  await pool.query("UPDATE users SET full_name='Deleted user',email=$1,phone=$2,address='',business_name=NULL,password_hash=$3,status='suspended' WHERE id=$4",[`deleted-${u.id}@deleted.invalid`,'deleted:'+u.id,await hash(crypto.randomBytes(32).toString('hex')),u.id]);
+  res.json({message:'Account deleted.'});
+}));
+app.get('/api/captcha',(req,res)=>res.json({siteKey:(process.env.TURNSTILE_SECRET_KEY&&process.env.TURNSTILE_SITE_KEY)||null}));
+app.use(['/api/auth/login','/api/auth/register','/api/auth/forgot-password','/api/auth/resend-verification'],run(async(req,res,next)=>{
+  if(req.method!=='POST'||!process.env.TURNSTILE_SECRET_KEY||!process.env.TURNSTILE_SITE_KEY)return next();
+  const r=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:new URLSearchParams({secret:process.env.TURNSTILE_SECRET_KEY,response:req.get('x-captcha')||''})});
+  if(!(await r.json()).success)return res.status(400).json({error:'Please complete the security check, then try again.'});
+  next();
+}));
+const PAID=['payment_secured','direct_paid','dispatched','delivered','release_pending','paid_out','disputed'];
+const DONE=['delivered','release_pending','paid_out'];
+app.get('/api/notifications',auth,run(async(req,res)=>{const r=await pool.query('SELECT message,link,is_read,created_at FROM notifications WHERE user_id=$1 ORDER BY id DESC LIMIT 50',[req.user.sub]);res.json({items:r.rows,unread:r.rows.filter(x=>!x.is_read).length})}));
+app.post('/api/notifications/read',auth,run(async(req,res)=>{await pool.query('UPDATE notifications SET is_read=true WHERE user_id=$1',[req.user.sub]);res.json({ok:true})}));
+app.get('/api/saved',auth,run(async(req,res)=>res.json({listings:(await pool.query("SELECT l.* FROM saved_items s JOIN listings l ON l.id=s.listing_id WHERE s.user_id=$1 AND l.status='active' ORDER BY s.created_at DESC",[req.user.sub])).rows})));
+app.post('/api/saved/:id',auth,run(async(req,res)=>{
+  const id=z.string().uuid().parse(req.params.id);
+  if((await pool.query('DELETE FROM saved_items WHERE user_id=$1 AND listing_id=$2',[req.user.sub,id])).rowCount)return res.json({saved:false});
+  await pool.query('INSERT INTO saved_items(user_id,listing_id) VALUES($1,$2)',[req.user.sub,id]);res.json({saved:true});
+}));
+app.get('/api/order-extras',auth,run(async(req,res)=>{
+  const r=await pool.query('SELECT o.id,o.status,o.buyer_id,u.full_name,u.phone,(SELECT stars FROM ratings r WHERE r.order_id=o.id) stars FROM orders o JOIN users u ON u.id=o.seller_id WHERE o.buyer_id=$1 OR o.seller_id=$1',[req.user.sub]);
+  res.json({orders:r.rows.map(o=>{const mine=o.buyer_id===req.user.sub;return{id:o.id,status:o.status,stars:o.stars,seller:mine&&PAID.includes(o.status)?{name:o.full_name,phone:o.phone}:null,canRate:mine&&!o.stars&&DONE.includes(o.status)}})});
+}));
+app.post('/api/ratings',auth,run(async(req,res)=>{
+  const d=z.object({orderId:z.string().uuid(),stars:z.number().int().min(1).max(5),comment:z.string().max(300).optional()}).parse(req.body);
+  const r=await pool.query('INSERT INTO ratings(order_id,seller_id,buyer_id,stars,comment) SELECT id,seller_id,buyer_id,$3,$4 FROM orders WHERE id=$1 AND buyer_id=$2 AND status=ANY($5) ON CONFLICT DO NOTHING',[d.orderId,req.user.sub,d.stars,d.comment||null,DONE]);
+  if(!r.rowCount)return res.status(400).json({error:'You can rate once, after delivery.'});res.json({message:'Thank you for your rating.'});
+}));
+app.get('/api/item/:id/rating',run(async(req,res)=>res.json((await pool.query('SELECT round(avg(r.stars),1) average,count(r.*)::int total FROM listings l LEFT JOIN ratings r ON r.seller_id=l.seller_id WHERE l.id::text=$1',[req.params.id])).rows[0])));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '2.0.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
