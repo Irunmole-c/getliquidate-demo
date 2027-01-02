@@ -93,7 +93,7 @@ async function sendSMS(to, message) {
   if(!key || !sender || !to) return;
   let recipient=String(to).replace(/\D/g,''); if(recipient.startsWith('0')) recipient='234'+recipient.slice(1);
   try {
-    const response=await fetch('https://api.ng.termii.com/api/sms/send', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:recipient,from:sender,sms:message,type:'plain',channel:process.env.TERMII_CHANNEL||'generic',api_key:key})});
+    const response=await fetch((process.env.TERMII_BASE_URL||'https://v4.api.termii.com').replace(/\/$/,'')+'/api/sms/send', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:recipient,from:sender,sms:message,type:'plain',channel:process.env.TERMII_CHANNEL||'generic',api_key:key})});
     if(!response.ok) console.error('Termii SMS request failed:',response.status);
   } catch(e) { console.error('Termii SMS unavailable:',e.message); }
 }
@@ -169,7 +169,7 @@ app.post('/api/ratings',auth,run(async(req,res)=>{
   if(!r.rowCount)return res.status(400).json({error:'You can rate once, after delivery.'});res.json({message:'Thank you for your rating.'});
 }));
 app.get('/api/item/:id/rating',run(async(req,res)=>res.json((await pool.query('SELECT round(avg(r.stars),1) average,count(r.*)::int total FROM listings l LEFT JOIN ratings r ON r.seller_id=l.seller_id WHERE l.id::text=$1',[req.params.id])).rows[0])));
-app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '2.0.0', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
+app.get('/api/health', run(async (req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, name: 'GetLiquidate API', version: '2.0.1', database: 'connected', payments: Boolean(process.env.PAYSTACK_SECRET_KEY), sms: Boolean(process.env.TERMII_API_KEY && process.env.TERMII_SENDER_ID), escrow: Boolean(process.env.ESCROW_PROVIDER_URL && process.env.ESCROW_PROVIDER_KEY) }); }));
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 function mailer(){
   if(process.env.BREVO_API_KEY&&process.env.SMTP_FROM)return null;
@@ -241,7 +241,7 @@ app.post('/api/phone/send',auth,run(async(req,res)=>{
   const u=(await pool.query("UPDATE users SET phone_code_hash=$1,phone_code_expires=now()+interval '10 minutes',phone_code_tries=0 WHERE id=$2 AND (phone_code_expires IS NULL OR phone_code_expires<now()+interval '9 minutes') RETURNING phone",[codeHash(id,code),id])).rows[0];
   if(!u)return res.status(429).json({error:'Please wait a minute before asking again.'});
   const to=u.phone.replace(/\D/g,'').replace(/^0/,'234');
-  const r=await fetch('https://api.ng.termii.com/api/sms/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,from:process.env.TERMII_SENDER_ID,sms:'Your GetLiquidate code is '+code,type:'plain',channel:process.env.TERMII_CHANNEL||'generic',api_key:process.env.TERMII_API_KEY})});
+  const r=await fetch((process.env.TERMII_BASE_URL||'https://v4.api.termii.com').replace(/\/$/,'')+'/api/sms/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to,from:process.env.TERMII_SENDER_ID,sms:'Your GetLiquidate code is '+code,type:'plain',channel:process.env.TERMII_CHANNEL||'generic',api_key:process.env.TERMII_API_KEY})});
   if(!r.ok)return res.status(502).json({error:'The text could not be sent.'});
   res.json({message:'Code sent.'});
 }));
